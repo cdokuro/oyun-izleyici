@@ -18,7 +18,15 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "4.8.0"  # MAJOR.MINOR.PATCH — güncelleme rozeti yalnızca MAJOR veya MINOR yükselince çıkar (v4.8.0: sağ tık menüsü artık HUD altında kalmıyor; v4.7.0: Neon / Windows 11 Mica / Edna temaları)
+APP_VERSION = "0.4.8"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+
+def version_key(v):
+    """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
+    4.x numaraları eski şemadır ve her 0.x / 1.x sürümünden ESKİ sayılır; böylece 4.x kurulu
+    PC'ler 0.x sürümlerini güncelleme olarak görür ve depodaki eski kopyalar rozet çıkarmaz."""
+    t = tuple(int(x) for x in v) if not isinstance(v, str) else tuple(int(x) for x in v.split("."))
+    return ((0,) if t and t[0] >= 4 else (1,)) + t
+
 
 IS_WIN = sys.platform.startswith("win")
 if IS_WIN:
@@ -1066,14 +1074,15 @@ class SyncManager:
         return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
     def check_app_update(self):
-        """Güncelleme rozetini yalnızca public GitHub release'in MAJOR veya MINOR sürümü
-        kurulu sürümden büyükse gösterir; küçük yama veya yerel farklarda asla çıkmaz.
+        """Güncelleme rozetini public GitHub release'in sürümü kurulu sürümden büyükse gösterir.
+        manifest.json'da "app_version" (gerçek sürüm) okunur; "version" yalnızca eski 4.x
+        istemcilerin güncellemeyi görebilmesi için tutulan geriye uyumluluk alanıdır.
         Kaynak: public repo latest release → manifest.json (release+hash zinciri)."""
         try:
             import json as _json
             import urllib.request as _ur
             _status, release = github_api_request(
-                "GET", "https://api.github.com/repos/cdokuro/oyun-izleyici/releases/latest")
+                "GET", "https://api.github.com/repos/cdokuro/ravenwatch/releases/latest")
             manifest_asset = None
             for asset in release.get("assets", []):
                 if asset.get("name") == "manifest.json":
@@ -1085,7 +1094,7 @@ class SyncManager:
                 return False
             with _ur.urlopen(manifest_asset["browser_download_url"], timeout=15) as resp:
                 manifest = _json.loads(resp.read().decode("utf-8"))
-            ver_str = manifest.get("version", "")
+            ver_str = manifest.get("app_version") or manifest.get("version", "")
             m = re.match(r'^(\d+)\.(\d+)\.(\d+)$', ver_str)
             if not m:
                 self.update_available = False
@@ -1093,7 +1102,7 @@ class SyncManager:
                 return False
             rem = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
             loc = self._parse_version(f'APP_VERSION = "{APP_VERSION}"') or (0, 0, 0)
-            if rem[:2] <= loc[:2]:
+            if version_key(rem) <= version_key(loc):
                 self.update_available = False
                 self.remote_version = None
                 return False
@@ -1404,7 +1413,7 @@ def apply_app_update(parent_win=None):
     try:
         # 1) Latest release manifestosunu al
         _status, release = github_api_request(
-            "GET", "https://api.github.com/repos/cdokuro/oyun-izleyici/releases/latest")
+            "GET", "https://api.github.com/repos/cdokuro/ravenwatch/releases/latest")
         assets = {a["name"]: a for a in release.get("assets", [])}
         if "manifest.json" not in assets:
             notify("Raven Watch — Güncelleme Hatası", "Release'te manifest.json bulunamadı.")

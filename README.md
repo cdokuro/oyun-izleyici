@@ -5,7 +5,7 @@ Oyun oynarken canlı **FPS, 1% / 0.1% low, frametime, GPU / CPU / RAM** değerle
 - **Linux** (CachyOS / Arch tabanlı, AMD · NVIDIA · Intel): FPS için [MangoHud](https://github.com/flightlessmango/MangoHud) kayıtları, sensörler için `/sys` ve `/proc`.
 - **Windows 10/11** (NVIDIA / Intel / AMD): FPS için Intel'in [PresentMon](https://github.com/GameTechDev/PresentMon)'u, sensörler için `psutil`, `nvidia-smi` ve WMI.
 
-> **Sürüm:** `v4.8.0` — Sağ tık menüsü artık HUD'un altında kalmıyor. `v4.7.0`: Üç tema: **Neon**, **Windows 11 Mica** (gerçek Mica/Acrylic cam) ve **Edna**; her temada rengi değiştirilebilir ve her tema kendi rengini hatırlar. `v4.6.0`: İki süreçli hafif mimari (7/24 ~15–20 MB tepsi servisi + oyun açılınca otomatik HUD, **oyundayken `Ctrl+Shift+R` ile HUD aç/kapa**), tek tık **`RavenWatch-Setup.exe`**, sıfır-dokunuş cihaz geçişi + otomatik legacy kapanışı, pinned LAN TLS ve SHA-256 doğrulamalı GitHub Release güncelleyici.
+> **Sürüm:** `v0.4.8` (eski numarayla v4.8.0; depo adı artık `ravenwatch`, v1.0 tamamlanınca çıkacak) — Sağ tık menüsü artık HUD'un altında kalmıyor. `v4.7.0`: Üç tema: **Neon**, **Windows 11 Mica** (gerçek Mica/Acrylic cam) ve **Edna**; her temada rengi değiştirilebilir ve her tema kendi rengini hatırlar. `v4.6.0`: İki süreçli hafif mimari (7/24 ~15–20 MB tepsi servisi + oyun açılınca otomatik HUD, **oyundayken `Ctrl+Shift+R` ile HUD aç/kapa**), tek tık **`RavenWatch-Setup.exe`**, sıfır-dokunuş cihaz geçişi + otomatik legacy kapanışı, pinned LAN TLS ve SHA-256 doğrulamalı GitHub Release güncelleyici.
 
 ## Özellikler
 - Dikey HUD paneli (taşınır, boyutlanır, saydamlaşır, üç tema — Neon, Windows 11 Mica, KDE "Edna" — ve her birinde seçilebilir vurgu rengi); üstte saat ve tarih şeridi; tek ekranda sadece tepsi simgesi.
@@ -20,14 +20,14 @@ Oyun oynarken canlı **FPS, 1% / 0.1% low, frametime, GPU / CPU / RAM** değerle
 ### Linux (CachyOS / Arch)
 ```bash
 sudo pacman -S --needed python pyside6 mangohud lib32-mangohud git pciutils libnotify
-git clone https://github.com/cdokuro/oyun-izleyici.git && cd oyun-izleyici
+git clone https://github.com/cdokuro/ravenwatch.git && cd ravenwatch
 bash kur.sh "PC Adı"
 ```
 Güncellemek için `git pull && bash kur.sh`.
 
 ### Windows (Tek Tık Kurulum)
-1. [Releases sayfasından](https://github.com/cdokuro/oyun-izleyici/releases/latest) **`RavenWatch-Setup.exe`** indirip çift tıkla ve **"Kur ve Başlat"** de — başka hiçbir manuel adım gerekmez!
-2. Alternatif (PowerShell tek satır): `irm https://raw.githubusercontent.com/cdokuro/oyun-izleyici/main/kur.ps1 | iex`
+1. [Releases sayfasından](https://github.com/cdokuro/ravenwatch/releases/latest) **`RavenWatch-Setup.exe`** indirip çift tıkla ve **"Kur ve Başlat"** de — başka hiçbir manuel adım gerekmez!
+2. Alternatif (PowerShell tek satır): `irm https://raw.githubusercontent.com/cdokuro/ravenwatch/main/kur.ps1 | iex`
 3. Oyundayken HUD'u istediğin an açıp kapatmak için **`Ctrl+Shift+R`** bas.
 4. Sorun olursa `%LOCALAPPDATA%\oyun-izleyici\tani.bat` sensörleri ve PresentMon'u dener.
 

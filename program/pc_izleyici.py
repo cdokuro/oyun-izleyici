@@ -38,7 +38,15 @@ import urllib.parse
 import urllib.request
 from collections import defaultdict
 
-APP_VERSION = "4.8.0"  # MAJOR.MINOR.PATCH — güncelleme rozeti yalnızca MAJOR veya MINOR yükselince çıkar
+APP_VERSION = "0.4.8"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar
+
+def version_key(v):
+    """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
+    4.x numaraları eski şemadır ve her 0.x / 1.x sürümünden ESKİ sayılır; böylece 4.x kurulu
+    PC'ler 0.x sürümlerini güncelleme olarak görür ve depodaki eski kopyalar rozet çıkarmaz."""
+    t = tuple(int(x) for x in v) if not isinstance(v, str) else tuple(int(x) for x in v.split("."))
+    return ((0,) if t and t[0] >= 4 else (1,)) + t
+
 IS_WIN = sys.platform.startswith("win")
 
 if IS_WIN:
@@ -544,7 +552,7 @@ class KomutaPusher:
         headers = {
             "Content-Type": "application/json",
             "X-Komuta-Key": key,
-            "User-Agent": f"oyun-izleyici/{APP_VERSION}",
+            "User-Agent": f"ravenwatch/{APP_VERSION}",
         }
         # CF Service Auth başlıkları (varsa)
         if cfg:
@@ -2797,8 +2805,7 @@ class DaemonSync:
         if not m:
             return
         rem = (int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        loc = tuple(int(x) for x in APP_VERSION.split("."))
-        if rem[:2] > loc[:2]:
+        if version_key(rem) > version_key(APP_VERSION):
             self.update_available = True
             self.remote_version = f"{rem[0]}.{rem[1]}.{rem[2]}"
         else:
