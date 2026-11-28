@@ -5067,9 +5067,32 @@ class StayOpenMenu(QMenu):
             act.trigger()
             if self.owner is not None:
                 self.owner._refresh_menu_state()
+            # "Her zaman üstte" gibi ayarlar HUD penceresini yeniden oluşturup menünün üstüne çıkarabilir
+            self.bring_to_front()
             e.accept()
             return
         super().mouseReleaseEvent(e)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.bring_to_front()
+
+    def bring_to_front(self):
+        """Menüyü (ve açık alt menüleri) her zaman üstte duran HUD'un da üstüne taşır."""
+        self.raise_()
+        if not IS_WIN:
+            return
+        try:
+            import ctypes
+            u32 = ctypes.windll.user32
+            u32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_int, ctypes.c_uint]
+            for m in [self] + [a.menu() for a in self.actions() if a.menu() is not None]:
+                if m.isVisible():
+                    # HWND_TOPMOST; SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+                    u32.SetWindowPos(ctypes.c_void_p(int(m.winId())), ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0013)
+        except Exception:
+            pass
 
 
 class HudWindow(QWidget):
@@ -5322,6 +5345,10 @@ class HudWindow(QWidget):
     def _enforce_win_topmost(self):
         """Windows'ta oyun odağa dönünce HUD'un arka plana düşmesini engeller (odağı çalmadan HWND_TOPMOST)."""
         if not (IS_WIN and self.always_on_top and self.isVisible()):
+            return
+        # Sağ tık menüsü / alt menü ya da bir iletişim penceresi (renk çarkı vb.) açıkken HUD'u en üste itme:
+        # HWND_TOPMOST HUD'u o pencerelerin de üstüne çıkarır ve menü HUD'un altında kalır.
+        if QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None:
             return
         try:
             import ctypes
