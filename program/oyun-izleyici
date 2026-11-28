@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "4.7.0"  # MAJOR.MINOR.PATCH — güncelleme rozeti yalnızca MAJOR veya MINOR yükselince çıkar (v4.7.0: Neon / Windows 11 Mica / Edna temaları, her temada özel renk)
+APP_VERSION = "4.8.0"  # MAJOR.MINOR.PATCH — güncelleme rozeti yalnızca MAJOR veya MINOR yükselince çıkar (v4.8.0: sağ tık menüsü artık HUD altında kalmıyor; v4.7.0: Neon / Windows 11 Mica / Edna temaları)
 
 IS_WIN = sys.platform.startswith("win")
 if IS_WIN:
