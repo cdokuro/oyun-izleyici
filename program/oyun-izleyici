@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.0"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.1"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -6612,6 +6612,16 @@ class FullscreenDash(QWidget):
         self.h_net_up = deque(maxlen=n)
         self.h_fps = deque(maxlen=int(self.FPS_SEC * 2) + 4)
         self._game_cache = ("", "", 0.0, 0.0)
+        # mini animasyonlar (GPU fanları, AM5 işlemci ışıltısı, RAM RGB akışı) — yalnızca görsel alanlar yenilenir
+        self.phase = 0.0
+        self.fan_angle = 0.0
+        self._xf = (0.0, 0.0, 1.0)          # (ofset x, ofset y, ölçek) — mantıksal 1920x1080 -> pencere
+        self.ART_RECTS = (QRectF(836, 190, 290, 120),    # GPU kartı görseli
+                          QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
+                          QRectF(1116, 728, 236, 180))   # RAM modülleri
+        self.anim_timer = QTimer(self)
+        self.anim_timer.setInterval(40)
+        self.anim_timer.timeout.connect(self._on_anim)
 
     # --- yaşam döngüsü ---------------------------------------------------------
     def target_screen(self):
@@ -6633,6 +6643,22 @@ class FullscreenDash(QWidget):
     def showEvent(self, e):
         super().showEvent(e)
         self._glass = bool(self.hud.theme == "mica" and apply_win11_backdrop(self, True, kind=3))
+        self.anim_timer.start()
+
+    def hideEvent(self, e):
+        self.anim_timer.stop()
+        super().hideEvent(e)
+
+    def _on_anim(self):
+        t = self.hud.telemetry
+        self.phase = (self.phase + 0.04) % 1000.0
+        rpm = t.fan_rpm or 0
+        if rpm > 0:   # fan dönüş hızı RPM ile orantılı (görsel amaçlı)
+            self.fan_angle = (self.fan_angle + 6.0 + 22.0 * min(1.0, rpm / 3000.0)) % 360.0
+        ox, oy, sc = self._xf
+        for r in self.ART_RECTS:
+            self.update(QRectF(ox + r.x() * sc, oy + r.y() * sc, r.width() * sc, r.height() * sc)
+                        .toAlignedRect().adjusted(-2, -2, 2, 2))
 
     def apply_theme(self):
         if self.isVisible():
@@ -6848,7 +6874,8 @@ class FullscreenDash(QWidget):
 
         # 1920x1080 mantıksal tuval, ortalanmış ölçek
         sc = min(W / self.BASE_W, H / self.BASE_H)
-        p.translate((W - self.BASE_W * sc) / 2, (H - self.BASE_H * sc) / 2)
+        self._xf = ((W - self.BASE_W * sc) / 2, (H - self.BASE_H * sc) / 2, sc)
+        p.translate(self._xf[0], self._xf[1])
         p.scale(sc, sc)
 
         white = self.c_text
@@ -6872,7 +6899,7 @@ class FullscreenDash(QWidget):
         ch = QRectF(r.x() + 24, r.y() + 250, r.width() - 96, 236)
         fps_vals = self._padded(self.h_fps, self.h_fps.maxlen)
         fmax = max([v for v in fps_vals if v is not None] or [60.0])
-        top = max(60.0, math.ceil(fmax / 30.0) * 30.0)
+        top = max(40.0, math.ceil(fmax / 40.0) * 40.0)
         self._grid(p, ch, 4, [f"{int(top - top * k / 4)}" for k in range(5)])
         if any(v is not None for v in fps_vals):
             self._series(p, ch, fps_vals, 0, top, acc, True, 2.6)
@@ -6889,7 +6916,8 @@ class FullscreenDash(QWidget):
         # ---------------- GPU kartı ----------------
         r = QRectF(828, 144, 524, 520)
         self._card(p, r, "GPU", (t.gpu_name or "")[:34])
-        self._ring(p, r.x() + 140, r.y() + 190, 104, t.gpu_load, acc, "YÜK", f"{t.gpu_load or 0}%")
+        self._draw_gpu_art(p, r.x() + 140, r.y() + 62, acc, t.gpu_load)
+        self._ring(p, r.x() + 146, r.y() + 262, 76, t.gpu_load, acc, "YÜK", f"{t.gpu_load or 0}%")
         rx, rw = r.x() + 272, r.width() - 296
         rows = [("Sıcaklık", f"{t.gpu_temp} °C" if t.gpu_temp else "—", temp_color(t.gpu_temp, white, warm)),
                 ("Hot Spot", f"{t.gpu_hotspot} °C" if t.gpu_hotspot else "—", temp_color(t.gpu_hotspot, white, warm)),
@@ -6916,7 +6944,8 @@ class FullscreenDash(QWidget):
         # ---------------- CPU kartı ----------------
         r = QRectF(1372, 144, 520, 520)
         self._card(p, r, "CPU", (t.cpu_name or "")[:34])
-        self._ring(p, r.x() + 140, r.y() + 190, 104, t.cpu_load, sec, "YÜK", f"{t.cpu_load or 0}%")
+        self._draw_cpu_art(p, r.x() + 146, r.y() + 112, 124, sec, t)
+        self._ring(p, r.x() + 146, r.y() + 262, 76, t.cpu_load, sec, "YÜK", f"{t.cpu_load or 0}%")
         rx, rw = r.x() + 272, r.width() - 296
         ghz = f"{t.cpu_ghz:.2f} GHz" if t.cpu_ghz else "—"
         rows = [("Sıcaklık", f"{t.cpu_temp} °C" if t.cpu_temp else "—", temp_color(t.cpu_temp, white, warm)),
@@ -6927,7 +6956,7 @@ class FullscreenDash(QWidget):
             self._row(p, rx, r.y() + 62 + k * 44, rw, lab, val, col)
         cores = list(t.core_loads or [])
         if cores:
-            area = QRectF(r.x() + 24, r.y() + 340, r.width() - 48, 150)
+            area = QRectF(r.x() + 24, r.y() + 362, r.width() - 48, 132)
             self._text(p, QRectF(area.x(), area.y() - 6, 300, 24), "Çekirdek yükleri", 13, self.c_dim,
                        weight=QFont.Weight.Bold)
             n = len(cores)
@@ -6967,11 +6996,19 @@ class FullscreenDash(QWidget):
         # ---------------- RAM + güç kartı ----------------
         r = QRectF(1108, 684, 380, 320)
         self._card(p, r, "BELLEK", t.ram_speed_label or None)
-        self._ring(p, r.x() + 110, r.y() + 170, 78, t.ram_pct, tier_color(t.ram_pct, acc, warm), "RAM", f"{t.ram_pct}%")
-        self._text(p, QRectF(r.x() + 210, r.y() + 96, 150, 30), "Kullanılan", 12, self.c_dim, weight=QFont.Weight.Bold)
-        self._text(p, QRectF(r.x() + 210, r.y() + 122, 150, 34), f"{t.ram_used_gb:.1f} GB", 20, white)
-        self._text(p, QRectF(r.x() + 210, r.y() + 160, 150, 30), "Toplam", 12, self.c_dim, weight=QFont.Weight.Bold)
-        self._text(p, QRectF(r.x() + 210, r.y() + 186, 150, 34), f"{t.ram_total_gb:.1f} GB", 20, white)
+        ram_col = tier_color(t.ram_pct, acc, warm)
+        self._draw_ram_art(p, QRectF(r.x() + 24, r.y() + 56, 212, 150), acc, sec, t.ram_pct)
+        self._bar(p, QRectF(r.x() + 24, r.y() + 220, 212, 10), t.ram_pct, ram_col)
+        self._text(p, QRectF(r.x() + 252, r.y() + 52, 110, 50), f"{t.ram_pct}%", 30, ram_col,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._text(p, QRectF(r.x() + 252, r.y() + 110, 110, 24), "Kullanılan", 12, self.c_dim,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 232, r.y() + 132, 130, 32), f"{t.ram_used_gb:.1f} GB", 19, white,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._text(p, QRectF(r.x() + 252, r.y() + 172, 110, 24), "Toplam", 12, self.c_dim,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 232, r.y() + 194, 130, 32), f"{t.ram_total_gb:.1f} GB", 19, white,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         p.setPen(QPen(self.c_grid, 1))
         p.drawLine(QPointF(r.x() + 24, r.y() + 262), QPointF(r.right() - 24, r.y() + 262))
         self._text(p, QRectF(r.x() + 24, r.y() + 268, 200, 40), "SİSTEM GÜCÜ", 13, self.c_dim, weight=QFont.Weight.Bold)
@@ -7007,6 +7044,179 @@ class FullscreenDash(QWidget):
             self._text(p, QRectF(940, 1020, 952, 40), st[:110], 11, self.c_dim,
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.DemiBold)
         p.end()
+
+
+    # --- donanım görselleri (mini animasyonlu) -------------------------------------------
+    def _draw_gpu_art(self, p, cx, top, acc, load):
+        """Küçük HUD'daki üç fanlı ekran kartı, büyütülmüş; fanlar RPM'e göre döner, altında yük ışıması."""
+        k = 2.45
+        w, h = 88 * k, 38 * k
+        glow = QRadialGradient(QPointF(cx, top + h * 0.55), w * 0.55)
+        ga = QColor(acc)
+        ga.setAlpha(int(18 + 70 * max(0.0, min(100.0, float(load or 0))) / 100.0
+                        * (0.8 + 0.2 * math.sin(self.phase * 2.0))))
+        glow.setColorAt(0.0, ga)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(cx, top + h * 0.55), w * 0.55, h * 0.75)
+        p.save()
+        p.translate(cx - w / 2, top)
+        p.scale(k, k)
+        self.hud._draw_gpu_3fan_icon(p, 0, 0, 88, 38, acc, self.fan_angle)
+        p.restore()
+
+    def _draw_cpu_art(self, p, cx, cy, size, acc, t):
+        """AMD AM5 (LGA1718) işlemci: alt tabaka, yan oyuklarında kapasitörler olan 'ahtapot' IHS,
+        yüke göre nabız gibi atan ışıma ve IHS üzerinde gezen metal parıltısı."""
+        s = size
+        load = max(0.0, min(100.0, float(t.cpu_load or 0)))
+        # ışıma (yük + sıcaklıkla güçlenir)
+        pulse = 0.75 + 0.25 * math.sin(self.phase * (2.0 + load / 25.0))
+        glow = QRadialGradient(QPointF(cx, cy), s * 0.95)
+        ga = QColor(acc)
+        ga.setAlpha(int((25 + 110 * load / 100.0) * pulse))
+        glow.setColorAt(0.0, ga)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(cx, cy), s * 0.95, s * 0.62)
+        # alt tabaka (PCB)
+        sub = QRectF(cx - s / 2, cy - s / 2, s, s)
+        p.setBrush(QColor(22, 64, 44))
+        p.setPen(QPen(QColor(12, 38, 26), 1.2))
+        p.drawRoundedRect(sub, s * 0.04, s * 0.04)
+        # altın köşe üçgeni (pin 1 işareti)
+        tri = QPolygonF([QPointF(sub.left() + 3, sub.bottom() - 3), QPointF(sub.left() + 3, sub.bottom() - s * 0.13),
+                         QPointF(sub.left() + s * 0.13, sub.bottom() - 3)])
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(214, 178, 92))
+        p.drawPolygon(tri)
+        # IHS: kare, sol ve sağ kenarlarda ikişer oyuk
+        m = s * 0.085
+        ihs = QRectF(sub.x() + m, sub.y() + m, s - 2 * m, s - 2 * m)
+        cut_w = ihs.width() * 0.13
+        cuts = []
+        for fy in ((0.17, 0.37), (0.63, 0.83)):
+            y0, y1 = ihs.y() + ihs.height() * fy[0], ihs.y() + ihs.height() * fy[1]
+            cuts.append(QRectF(ihs.x(), y0, cut_w, y1 - y0))
+            cuts.append(QRectF(ihs.right() - cut_w, y0, cut_w, y1 - y0))
+        # oyuklardaki kapasitörler
+        p.setBrush(QColor(196, 160, 84))
+        for c in cuts:
+            for row in range(3):
+                for col in range(2):
+                    cw, ch = c.width() * 0.32, c.height() * 0.18
+                    p.drawRect(QRectF(c.x() + c.width() * (0.12 + 0.46 * col), c.y() + c.height() * (0.12 + 0.3 * row), cw, ch))
+        path = QPainterPath()
+        path.addRoundedRect(ihs, s * 0.035, s * 0.035)
+        for c in cuts:
+            hole = QPainterPath()
+            hole.addRect(c)
+            path = path.subtracted(hole)
+        metal = QLinearGradient(ihs.topLeft(), ihs.bottomRight())
+        metal.setColorAt(0.0, QColor(214, 218, 224))
+        metal.setColorAt(0.5, QColor(168, 173, 181))
+        metal.setColorAt(1.0, QColor(128, 133, 142))
+        p.setPen(QPen(QColor(90, 95, 104), 1.0))
+        p.setBrush(QBrush(metal))
+        p.drawPath(path)
+        # gezen parıltı (her ~4 sn'de bir çapraz geçer)
+        pos = (self.phase * 0.25) % 1.6 - 0.3
+        if -0.1 < pos < 1.1:
+            sheen = QLinearGradient(ihs.topLeft(), ihs.bottomRight())
+            sheen.setColorAt(max(0.0, min(1.0, pos - 0.12)), QColor(255, 255, 255, 0))
+            sheen.setColorAt(max(0.0, min(1.0, pos)), QColor(255, 255, 255, 120))
+            sheen.setColorAt(max(0.0, min(1.0, pos + 0.12)), QColor(255, 255, 255, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(sheen))
+            p.drawPath(path)
+        # IHS yazıları
+        tx = QRectF(ihs.x() + cut_w + 2, ihs.y() + ihs.height() * 0.16, ihs.width() - 2 * cut_w - 4, ihs.height() * 0.24)
+        self._text(p, tx, "AMD", max(8, int(s * 0.13)), QColor(60, 64, 72), Qt.AlignmentFlag.AlignCenter)
+        tx2 = QRectF(tx.x(), tx.bottom() - 2, tx.width(), ihs.height() * 0.2)
+        self._text(p, tx2, "RYZEN", max(7, int(s * 0.085)), QColor(70, 74, 82), Qt.AlignmentFlag.AlignCenter)
+        model = (t.cpu_name or "").replace("AMD", "").replace("Ryzen", "").replace("RYZEN", "").strip()
+        model = model.split()[-1] if model else ""
+        tx3 = QRectF(tx.x(), tx2.bottom() - 2, tx.width(), ihs.height() * 0.2)
+        self._text(p, tx3, model[:10], max(6, int(s * 0.07)), QColor(82, 86, 94), Qt.AlignmentFlag.AlignCenter,
+                   QFont.Weight.Bold)
+        # sıcaklık noktası (IHS sağ altı): soğukta vurgu, ısındıkça kehribar/kırmızı
+        dot = temp_color(t.cpu_temp, QColor(acc), True)
+        p.setBrush(dot)
+        p.drawEllipse(QPointF(ihs.right() - cut_w - s * 0.07, ihs.bottom() - s * 0.08), s * 0.025, s * 0.025)
+
+    def _draw_ram_art(self, p, area, acc, sec, pct):
+        """İki DDR5 modülü: üstte akan RGB ışık şeridi, ısı dağıtıcı, doluluk kadar yanan bellek çipleri
+        ve kontaklar boyunca yüke göre hızlanan veri ışıkları."""
+        from PySide6.QtGui import QGradient
+        pct = max(0.0, min(100.0, float(pct or 0)))
+        sh = 58.0
+        gap = (area.height() - 2 * sh) / 1.0
+        for i in range(2):
+            y = area.y() + i * (sh + gap * 0.6) + 4
+            x, w = area.x(), area.width()
+            # PCB
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(20, 52, 38))
+            p.drawRoundedRect(QRectF(x, y + 10, w, sh - 10), 3, 3)
+            # kontaklar (altın pinler + çentik)
+            pins_y = y + sh - 9
+            notch = x + w * 0.44
+            p.setBrush(QColor(206, 168, 80))
+            n_pins = 46
+            for k in range(n_pins):
+                px = x + 6 + k * (w - 12) / n_pins
+                if abs(px - notch) < 5:
+                    continue
+                p.drawRect(QRectF(px, pins_y, (w - 12) / n_pins * 0.55, 8))
+            # veri ışıkları kontaklar boyunca akar (hız yükle orantılı)
+            speed = 0.15 + pct / 100.0 * 0.9
+            for k in range(3):
+                fx = ((self.phase * speed + k / 3.0 + i * 0.17) % 1.0)
+                dx = x + 6 + fx * (w - 12)
+                dc = QColor(acc if k % 2 == 0 else sec)
+                dc.setAlpha(220)
+                p.setBrush(dc)
+                p.drawEllipse(QPointF(dx, pins_y + 4), 3.2, 3.2)
+            # ısı dağıtıcı
+            hs = QRectF(x - 2, y + 8, w + 4, sh - 20)
+            body = QLinearGradient(hs.topLeft(), hs.bottomLeft())
+            body.setColorAt(0.0, QColor(58, 62, 72))
+            body.setColorAt(1.0, QColor(30, 33, 40))
+            p.setBrush(QBrush(body))
+            p.setPen(QPen(QColor(255, 255, 255, 30), 1))
+            p.drawRoundedRect(hs, 4, 4)
+            # bellek çipleri: doluluk oranı kadarı vurgu renginde yanar
+            n_chips = 8
+            lit = int(round(n_chips * pct / 100.0))
+            cw = (hs.width() - 20) / n_chips
+            for k in range(n_chips):
+                cr = QRectF(hs.x() + 10 + k * cw + 2, hs.y() + hs.height() * 0.42, cw - 4, hs.height() * 0.38)
+                if k < lit:
+                    cc = QColor(acc)
+                    cc.setAlpha(int(150 + 80 * math.sin(self.phase * 3.0 + k * 0.7) ** 2))
+                else:
+                    cc = QColor(255, 255, 255, 18)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(cc)
+                p.drawRoundedRect(cr, 2, 2)
+            self._text(p, QRectF(hs.x() + 10, hs.y() + 2, 80, hs.height() * 0.4), "DDR5", 9, QColor(200, 205, 215))
+            # akan RGB şerit
+            bar = QRectF(x - 2, y, w + 4, 9)
+            span = w * 0.7
+            off = (self.phase * 70.0 + i * 40.0) % span
+            g = QLinearGradient(x - off, 0, x - off + span, 0)
+            g.setSpread(QGradient.Spread.RepeatSpread)
+            g.setColorAt(0.0, acc)
+            g.setColorAt(0.5, sec)
+            g.setColorAt(1.0, acc)
+            halo = QColor(acc)
+            halo.setAlpha(45)
+            p.setBrush(halo)
+            p.drawRoundedRect(bar.adjusted(-3, -4, 3, 4), 7, 7)
+            p.setBrush(QBrush(g))
+            p.drawRoundedRect(bar, 4, 4)
 
     def _draw_header(self, p, t):
         import datetime
