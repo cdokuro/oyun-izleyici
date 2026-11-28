@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.3"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.4"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -2397,6 +2397,8 @@ class WinFrameCapture:
         self._last_ts = {}      # pid -> son CPUStartTime (kare süresi sütunu yoksa)
         self._qual_since = {}   # pid -> ilk uygun olduğu an
         self._active = None
+        self._force_until = 0.0     # "Oyunu yeniden algıla": bu ana kadar seçim kuralları gevşek
+        self._skip_wait = False     # PresentMon yeniden başlatma beklemesini atla
         self._bucket = []
         self._live_gpu_busy = deque(maxlen=60)
         self._live_cpu_busy = deque(maxlen=60)
@@ -2538,7 +2540,28 @@ class WinFrameCapture:
             self.status = "hata"
             self.error = f"PresentMon kapandı (kod {rc}). {tail}".strip()
             wait = 5 if time.monotonic() - started > 30 else min(60, wait * 2)
-            time.sleep(wait)
+            slept = 0.0
+            while slept < wait and not self._stop and not self._skip_wait:
+                time.sleep(0.25)
+                slept += 0.25
+            self._skip_wait = False
+
+    REDETECT_SEC = 15.0
+
+    def redetect(self):
+        """Kullanıcı 'Oyunu yeniden algıla' dedi: PresentMon kapalıysa beklemeden yeniden başlat,
+        takılmış oturumu bırak ve 15 sn boyunca arka plandaki oyunu da beklemeden seç."""
+        now = time.monotonic()
+        with self.lock:
+            self._force_until = now + self.REDETECT_SEC
+            self._qual_since.clear()
+            act = self._active
+            if act is not None and now - act["last_frame"] > 2.0:
+                self._close_active()
+        if self.proc is None or self.proc.poll() is not None or self.status != "çalışıyor":
+            self._skip_wait = True
+            self.error = None
+            self._error_reported = None
 
     @staticmethod
     def _is_placeholder_app(name):
@@ -2697,6 +2720,7 @@ class WinFrameCapture:
 
     def _pick_candidate(self, now, exclude=None):
         fg = windows_foreground_pid()
+        forced = now < self._force_until
         best = None
         for pid, dq in self._frames.items():
             if pid == exclude or pid == os.getpid() or pid <= 4:
@@ -2705,12 +2729,12 @@ class WinFrameCapture:
             if self._is_placeholder_app(nm) or nm.lower() in self.ignore or not self._pid_alive(pid):
                 continue
             n = sum(1 for ts, _ in dq if now - ts <= self.WINDOW_SEC)
-            if n < self.START_FPS * self.WINDOW_SEC:
+            if n < (10.0 if forced else self.START_FPS) * self.WINDOW_SEC:
                 self._qual_since.pop(pid, None)
                 continue
             since = self._qual_since.setdefault(pid, now)
             is_fg = (pid == fg)
-            if not is_fg:
+            if not is_fg and not forced:
                 if now - since < self.BG_START_SEC:
                     continue
                 # Arka plandaki küçük araç/katman süreçleri oyunu devralmasın
@@ -3109,6 +3133,12 @@ class HardwareTelemetry:
 
     def capturing(self):
         return self.capture is not None and self.capture._active is not None
+
+    def redetect(self):
+        """Oyunu yeniden algıla: kare yakalayıcıyı dürt ve log taramasını hemen tekrarla."""
+        self._last_scan = 0.0
+        if self.capture is not None:
+            self.capture.redetect()
 
     def stop(self):
         if self.capture is not None:
@@ -5227,6 +5257,36 @@ class HudWindow(QWidget):
         if self._dash_visible():
             self.full_dash.apply_theme()
 
+    REFRESH_SPIN_SEC = 3.0
+
+    def redetect_game(self):
+        """'Oyunu yeniden algıla' düğmesi / menüsü."""
+        self.telemetry.redetect()
+        self._redetect_until = time.monotonic() + self.REFRESH_SPIN_SEC
+        self.update()
+        if self._dash_visible():
+            self.full_dash.update()
+        QTimer.singleShot(7000, self._report_redetect)
+
+    def _report_redetect(self):
+        t = self.telemetry
+        if t.game_name:
+            notify("Raven Watch — Oyun algılandı", f"{t.game_name}" + (f" · {t.fps} FPS" if t.fps is not None else ""))
+            return
+        msg = "Oyun bulunamadı. Oyun penceresine bir kez tıklayıp (ön plana alıp) tekrar deneyin."
+        cap = t.capture
+        if cap is not None and cap.status != "çalışıyor":
+            msg += f"\nKare yakalama: {cap.status}" + (f" — {cap.error[:160]}" if cap.error else "")
+        notify("Raven Watch — Oyun bulunamadı", msg)
+
+    def _refresh_spin_angle(self):
+        left = getattr(self, "_redetect_until", 0.0) - time.monotonic()
+        return (self.REFRESH_SPIN_SEC - left) * 360.0 if left > 0 else 0.0
+
+    def _refresh_rect(self):
+        y_footer = 682 + self.telem_h
+        return QRectF(self.base_w - 36, y_footer + 10, 26, 26)
+
     def _dash_visible(self):
         return self.full_dash is not None and self.full_dash.isVisible()
 
@@ -5634,6 +5694,10 @@ class HudWindow(QWidget):
         sy = self.height() / float(self.base_h)
         # CPU / RAM ikon animasyonu (kapak parıltısı, çip nabzı, veri noktaları) — yalnızca ikon alanları
         self._art_phase = (self._art_phase + 0.1) % 1000.0
+        if getattr(self, "_redetect_until", 0.0) > time.monotonic() - 0.2:   # yenile ikonu dönüyor
+            rr = self._refresh_rect()
+            self.update(QRect(int((rr.x() - 2) * sx), int((rr.y() - 2 + self.header_h) * sy),
+                              int((rr.width() + 4) * sx) + 2, int((rr.height() + 4) * sy) + 2))
         y3 = 382 + self.header_h
         self.update(QRect(int(4 * sx), int((y3 + 2) * sy), int(56 * sx) + 2, int(52 * sy) + 2))
         self.update(QRect(int(4 * sx), int((y3 + 148 + 28) * sy), int(212 * sx) + 2, int(30 * sy) + 2))
@@ -5651,6 +5715,10 @@ class HudWindow(QWidget):
             self._show_context_menu(event.globalPosition().toPoint())
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and self._refresh_rect().contains(lpos):
+            self.redetect_game()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and \
                 self.sync and self.sync.update_available and self._update_rect().contains(lpos):
             apply_app_update(self)
@@ -5666,10 +5734,12 @@ class HudWindow(QWidget):
         lpos = self._logical(event.position())
         hover = self.DOTS_RECT.contains(lpos)
         uhover = bool(self.sync and self.sync.update_available and self._update_rect().contains(lpos))
-        if hover != self.dots_hover or uhover != self.update_hover:
+        rhover = self._refresh_rect().contains(lpos)
+        if hover != self.dots_hover or uhover != self.update_hover or rhover != getattr(self, "refresh_hover", False):
             self.dots_hover = hover
             self.update_hover = uhover
-            self.setCursor(Qt.CursorShape.PointingHandCursor if (hover or uhover) else Qt.CursorShape.ArrowCursor)
+            self.refresh_hover = rhover
+            self.setCursor(Qt.CursorShape.PointingHandCursor if (hover or uhover or rhover) else Qt.CursorShape.ArrowCursor)
             self.update()
         if self.drag_pos is not None and event.buttons() & Qt.MouseButton.LeftButton:
             self.move(event.globalPosition().toPoint() - self.drag_pos)
@@ -5693,9 +5763,10 @@ class HudWindow(QWidget):
             self._set_scale(max(0.7, self.scale_factor - 0.05))
 
     def leaveEvent(self, event):
-        if self.dots_hover or self.update_hover:
+        if self.dots_hover or self.update_hover or getattr(self, "refresh_hover", False):
             self.dots_hover = False
             self.update_hover = False
+            self.refresh_hover = False
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.update()
 
@@ -5714,6 +5785,9 @@ class HudWindow(QWidget):
         act_full = QAction("🖥️ Tam Ekran Panoyu Kapat" if self._dash_visible() else "🖥️ Tam Ekran Pano (Sol Monitör)", self)
         act_full.triggered.connect(lambda: self.toggle_full_dash())
         menu.addAction(act_full)
+        act_redetect = QAction("🔄 Oyunu Yeniden Algıla", self)
+        act_redetect.triggered.connect(self.redetect_game)
+        menu.addAction(act_redetect)
         act_hist = QAction("📊 Oyun Geçmişi…", self)
         act_hist.triggered.connect(lambda: self.open_history())
         menu.addAction(act_hist)
@@ -6542,10 +6616,16 @@ class HudWindow(QWidget):
         for fsz in (22, 20, 18, 16, 14):
             f_brand = self._font(fsz)
             p.setFont(f_brand)
-            if p.fontMetrics().horizontalAdvance(main_footer) <= W - 20:
+            if p.fontMetrics().horizontalAdvance(main_footer) <= W - 84:
                 break
         p.setPen(white)
-        main_footer = p.fontMetrics().elidedText(main_footer, Qt.TextElideMode.ElideRight, W - 20)
+        main_footer = p.fontMetrics().elidedText(main_footer, Qt.TextElideMode.ElideRight, W - 84)
+        # Oyunu yeniden algıla düğmesi (oyun adının sağında)
+        rr = self._refresh_rect()
+        draw_refresh_icon(p, rr.center().x(), rr.center().y(), rr.width() / 2, green,
+                          self._refresh_spin_angle(), getattr(self, "refresh_hover", False))
+        p.setFont(f_brand)
+        p.setPen(white)
         p.drawText(QRectF(8, y_footer + 6, W - 16, 36), Qt.AlignmentFlag.AlignCenter, main_footer)
 
         f_sub_brand = self._font(12 if t.game_name else 11)
@@ -6700,6 +6780,29 @@ def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=Tr
     p.restore()
 
 
+def draw_refresh_icon(p, cx, cy, r, color, angle=0.0, hover=False):
+    """Yenile ikonu (dairesel ok) — ikon diliyle aynı: vurgu konturu, koyu dolgu, yuvarlak uçlar."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    p.save()
+    p.setPen(QPen(green if hover else c_mid, 1.3))
+    p.setBrush(c_blade if hover else c_deep)
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.translate(cx, cy)
+    p.rotate(angle)
+    rr = r * 0.52
+    p.setPen(QPen(green, max(1.3, r * 0.14), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawArc(QRectF(-rr, -rr, 2 * rr, 2 * rr), 40 * 16, 280 * 16)
+    a = math.radians(40)
+    tip = QPointF(math.cos(a) * rr, -math.sin(a) * rr)
+    h = r * 0.30
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawPolygon(QPolygonF([tip + QPointF(h * 0.9, h * 0.1), tip + QPointF(-h * 0.35, -h * 0.85),
+                             tip + QPointF(-h * 0.2, h * 0.75)]))
+    p.restore()
+
+
 def cpu_model_label(cpu_name):
     m = (cpu_name or "").replace("AMD", "").replace("Ryzen", "").replace("RYZEN", "").strip()
     return m.split()[-1][:10] if m else ""
@@ -6797,7 +6900,7 @@ class FullscreenDash(QWidget):
         self.setWindowTitle("Raven Watch — Tam Ekran Pano")
         self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setMouseTracking(False)
+        self.setMouseTracking(True)
         self._glass = False
         self._font_cache = {}
         n = int(self.HIST_SEC * 2) + 4    # 500 ms örnekleme
@@ -6813,7 +6916,8 @@ class FullscreenDash(QWidget):
         self.phase = 0.0
         self.fan_angle = 0.0
         self._xf = (0.0, 0.0, 1.0)          # (ofset x, ofset y, ölçek) — mantıksal 1920x1080 -> pencere
-        self.ART_RECTS = (QRectF(836, 190, 290, 120),    # GPU kartı görseli
+        self.ART_RECTS = (QRectF(1236, 40, 52, 52),      # yenile düğmesi (dönerken)
+                          QRectF(836, 190, 290, 120),    # GPU kartı görseli
                           QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
                           QRectF(1116, 728, 236, 180))   # RAM modülleri
         self.anim_timer = QTimer(self)
@@ -6868,7 +6972,31 @@ class FullscreenDash(QWidget):
             return
         super().keyPressEvent(e)
 
+    def _logical(self, pos):
+        ox, oy, sc = self._xf
+        return QPointF((pos.x() - ox) / sc, (pos.y() - oy) / sc)
+
+    def mousePressEvent(self, e):
+        btn = getattr(self, "_refresh_btn", None)
+        if e.button() == Qt.MouseButton.LeftButton and btn is not None and btn.contains(self._logical(e.position())):
+            self.hud.redetect_game()
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        btn = getattr(self, "_refresh_btn", None)
+        hov = bool(btn is not None and btn.contains(self._logical(e.position())))
+        if hov != getattr(self, "_refresh_hover", False):
+            self._refresh_hover = hov
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hov else Qt.CursorShape.ArrowCursor)
+            self.update()
+        super().mouseMoveEvent(e)
+
     def mouseDoubleClickEvent(self, e):
+        btn = getattr(self, "_refresh_btn", None)
+        if btn is not None and btn.contains(self._logical(e.position())):
+            return
         self.hud.toggle_full_dash(False)
 
     def contextMenuEvent(self, e):
@@ -7310,6 +7438,9 @@ class FullscreenDash(QWidget):
         self._text(p, QRectF(x0 + adv + 4, 44, adv_s + 10, 44), now.strftime(":%S"), 20, acc)
         self._text(p, QRectF(560, 88, 800, 28), f"{TR_DAYS[now.weekday()]}  ·  {now.day} {TR_MONTHS[now.month - 1]} {now.year}",
                    13, dim, Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
+        # oyunu yeniden algıla düğmesi (sağ bloğun solunda)
+        self._refresh_btn = QRectF(1242, 46, 40, 40)
+        draw_refresh_icon(p, 1262, 66, 20, acc, self.hud._refresh_spin_angle(), getattr(self, "_refresh_hover", False))
         # oyun / oturum
         right = QRectF(1300, 34, 564, 40)
         if t.game_name:
