@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.4"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.5"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -2399,6 +2399,7 @@ class WinFrameCapture:
         self._active = None
         self._force_until = 0.0     # "Oyunu yeniden algıla": bu ana kadar seçim kuralları gevşek
         self._skip_wait = False     # PresentMon yeniden başlatma beklemesini atla
+        self._restarting = False    # kapanış kullanıcı isteğiyle (yeniden algıla): hata sayma
         self._bucket = []
         self._live_gpu_busy = deque(maxlen=60)
         self._live_cpu_busy = deque(maxlen=60)
@@ -2530,6 +2531,12 @@ class WinFrameCapture:
                 self.on_row(parts, idx)
             if self._stop:
                 return
+            if self._restarting:            # "Oyunu yeniden algıla": hemen temiz bir oturumla yeniden başla
+                self._restarting = False
+                self._skip_wait = False
+                self.status = "yeniden başlatılıyor"
+                time.sleep(0.3)
+                continue
             rc = self.proc.poll()
             tail = ""
             try:
@@ -2549,8 +2556,9 @@ class WinFrameCapture:
     REDETECT_SEC = 15.0
 
     def redetect(self):
-        """Kullanıcı 'Oyunu yeniden algıla' dedi: PresentMon kapalıysa beklemeden yeniden başlat,
-        takılmış oturumu bırak ve 15 sn boyunca arka plandaki oyunu da beklemeden seç."""
+        """Kullanıcı 'Oyunu yeniden algıla' dedi: PresentMon'u her durumda yeniden başlat (kapalıysa
+        beklemeden, takılmışsa kapatıp), takılmış oturumu bırak ve 15 sn boyunca arka plandaki oyunu da
+        beklemeden seç."""
         now = time.monotonic()
         with self.lock:
             self._force_until = now + self.REDETECT_SEC
@@ -2558,10 +2566,20 @@ class WinFrameCapture:
             act = self._active
             if act is not None and now - act["last_frame"] > 2.0:
                 self._close_active()
-        if self.proc is None or self.proc.poll() is not None or self.status != "çalışıyor":
+        self.error = None
+        self._error_reported = None
+        self.frames_at_redetect = self.frames_seen
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            # Çalışıyor görünse de takılmış olabilir (ör. başka bir ETW aracı olay akışını kilitlediğinde
+            # hiç kare gelmez): PresentMon'u kapat, okuyucu hemen yeni bir oturumla yeniden başlatır.
+            self._restarting = True
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        else:
             self._skip_wait = True
-            self.error = None
-            self._error_reported = None
 
     @staticmethod
     def _is_placeholder_app(name):
@@ -5275,6 +5293,9 @@ class HudWindow(QWidget):
             return
         msg = "Oyun bulunamadı. Oyun penceresine bir kez tıklayıp (ön plana alıp) tekrar deneyin."
         cap = t.capture
+        if cap is not None and cap.status == "çalışıyor" and cap.frames_seen == getattr(cap, "frames_at_redetect", -1):
+            msg = ("Kare yakalayıcı çalışıyor ama Windows'tan hiç kare bilgisi gelmiyor. AMD Software (Radeon) "
+                   "ya da başka bir FPS/performans aracı açıksa kapatıp 🔄 düğmesine tekrar basın.")
         if cap is not None and cap.status != "çalışıyor":
             msg += f"\nKare yakalama: {cap.status}" + (f" — {cap.error[:160]}" if cap.error else "")
         notify("Raven Watch — Oyun bulunamadı", msg)
@@ -6466,7 +6487,8 @@ class HudWindow(QWidget):
         # ROW 3 LEFT: R7 7800X3D + 8 Core Bars + RAM GB / Bar / RAM %
         # =====================================================================
         # AM5 işlemci ikonu (GPU ikonuyla aynı ölçek ve çizim dili) + CPU adı
-        draw_am5_cpu_icon(p, 10, y_r3 + 6, HUD_ICON_K, green, self._art_phase, t.cpu_temp, text=False)
+        draw_am5_cpu_icon(p, 10, y_r3 + 6, HUD_ICON_K, green, self._art_phase, t.cpu_temp, text=False,
+                          label=cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))[3])
         name_x = 10 + 44 * HUD_ICON_K + 6
         for fsz in (20, 18, 16, 14):
             p.setFont(self._font(fsz))
@@ -6710,7 +6732,8 @@ def icon_claw(p, vx, vy, down, color):
     p.drawLine(QPointF(vx + 2.2, vy + 1.5 * d), QPointF(vx - 1.2, vy + 5.2 * d))
 
 
-def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=True):
+def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=True, label="",
+                      brand="AMD", series="RYZEN"):
     """AMD AM5 işlemci ikonu, 44 x 44 birim (x, y sol üst; k ölçek). Pahlı alt tabaka, iki yanında
     V-oyuklu kapak ve kapasitörler, pençe aksanları, AMD / RYZEN / model yazısı, kapakta kayan
     vurgu çizgisi ve sıcaklık noktası."""
@@ -6766,14 +6789,20 @@ def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=Tr
         f.setPointSizeF(5.2)
         p.setFont(f)
         p.setPen(green)
-        p.drawText(QRectF(x0 + d, 12.5, (x1 - x0) - 2 * d, 7.0), Qt.AlignmentFlag.AlignCenter, "AMD")
+        p.drawText(QRectF(x0 + d, 12.5, (x1 - x0) - 2 * d, 7.0), Qt.AlignmentFlag.AlignCenter, brand)
         f2 = make_font(1, QFont.Weight.Bold)
         f2.setPointSizeF(3.1)
         p.setFont(f2)
         p.setPen(c_mid)
-        p.drawText(QRectF(x0 + d, 19.5, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, "RYZEN")
+        p.drawText(QRectF(x0 + d, 19.5, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, series)
         if model:
             p.drawText(QRectF(x0 + d, 24.0, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, model[:10])
+    elif label:   # küçük boyutta tek kısa etiket (ör. "R7")
+        f = make_font(1)
+        f.setPointSizeF(9.5)
+        p.setFont(f)
+        p.setPen(green)
+        p.drawText(QRectF(x0 + d, y0 + 2.0, (x1 - x0) - 2 * d, (y1 - y0) - 4.0), Qt.AlignmentFlag.AlignCenter, label[:3])
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(temp_color(cpu_temp, green, True))
     p.drawEllipse(QPointF(31.0, 32.5), 1.25, 1.25)
@@ -6803,85 +6832,115 @@ def draw_refresh_icon(p, cx, cy, r, color, angle=0.0, hover=False):
     p.restore()
 
 
+def cpu_badge(short_name, full_name=""):
+    """İşlemci ikonundaki yazılar, kullanıcının işlemcisine göre:
+    (marka, seri, model, mini HUD kısa etiketi). Örn. Ryzen 7 7800X3D -> ("AMD", "RYZEN", "7800X3D", "R7"),
+    Core i7-13700K -> ("intel", "CORE", "13700K", "i7"), Core Ultra 7 265K -> ("intel", "ULTRA", "265K", "U7")."""
+    short = (short_name or "").strip()
+    full = (full_name or "").replace("(R)", " ").replace("(TM)", " ")
+    low = f"{full} {short}".lower()
+    # model: kısa addaki son parça (R7 7800X3D -> 7800X3D, i7-13700K -> 13700K, Ultra 7 265K -> 265K)
+    toks = re.sub(r"[-_]", " ", short).split()
+    model = toks[-1][:10] if len(toks) >= 2 else ""
+    m_r = re.search(r"\bryzen\s+(\d+)\b", low) or re.match(r"^r(\d+)\b", short.lower())
+    if m_r or "threadripper" in low or "athlon" in low or re.search(r"\bamd\b", low):
+        if "threadripper" in low:
+            m_tr = re.search(r"threadripper(?:\s+pro)?\s+(\w+)", low)
+            series = "TR PRO" if "threadripper pro" in low else "THREADR."
+            return "AMD", series, (m_tr.group(1).upper() if m_tr else model), "TR"
+        if "athlon" in low:
+            return "AMD", "ATHLON", model, "ATH"
+        return "AMD", "RYZEN", model, (f"R{m_r.group(1)}" if m_r else "AMD")
+    m_u = re.search(r"\bultra\s+(\d)\b", low)
+    if m_u:
+        return "intel", "ULTRA", model, f"U{m_u.group(1)}"
+    m_i = re.search(r"\bi([3579])\b", low)
+    if m_i:
+        return "intel", "CORE", model, f"i{m_i.group(1)}"
+    m_c = re.search(r"\bcore\s+(\d)\b", low)
+    if m_c:
+        return "intel", "CORE", model, f"C{m_c.group(1)}"
+    if "intel" in low or "pentium" in low or "celeron" in low:
+        series = "PENTIUM" if "pentium" in low else ("CELERON" if "celeron" in low else "")
+        return "intel", series, model, "CPU"
+    return "CPU", "", model, "CPU"
+
+
 def cpu_model_label(cpu_name):
-    m = (cpu_name or "").replace("AMD", "").replace("Ryzen", "").replace("RYZEN", "").strip()
-    return m.split()[-1][:10] if m else ""
+    return cpu_badge(cpu_name)[2]
 
 
 def draw_ddr5_stick_icon(p, x, y, k, color, pct, phase, idx=0):
-    """Tek DDR5 modülü, 88 x 22 birim (x, y sol üst; k ölçek). Pahlı, ortası V-girintili ve pençeli
-    kasa; doluluk kadar yanan 8 çip yuvası; çentikli kontaklarda akan veri noktaları; üst kenarda
-    kayan ışık."""
+    """Tek DDR5 modülü, 88 x 22 birim (x, y sol üst; k ölçek) — G.Skill Trident Z5 tarzı sade gövde:
+    pahlı uçlar, gövdeyi çapraz kesen iki 'Z' şeridi, üstte boydan boya ışık şeridi. Işık şeridinin
+    dolu kısmı RAM kullanımını gösterir, üzerinde parlak bir nokta kayar; kontaklarda veri noktaları akar."""
     pct = max(0.0, min(100.0, float(pct or 0)))
     green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
     p.save()
     p.translate(x, y)
     p.scale(k, k)
+    # PCB + çentikli kontaklar
     p.setPen(QPen(c_mid, 1.0))
     p.setBrush(c_deep)
-    p.drawRoundedRect(QRectF(3.0, 15.0, 82.0, 6.2), 1.0, 1.0)
+    p.drawRoundedRect(QRectF(3.0, 16.0, 82.0, 5.4), 1.0, 1.0)
     notch_x = 38.0
     p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
     xx = 5.0
     while xx < 83.5:
         if abs(xx - notch_x) > 1.6:
-            p.drawLine(QPointF(xx, 18.2), QPointF(xx, 20.4))
+            p.drawLine(QPointF(xx, 18.6), QPointF(xx, 20.6))
         xx += 1.9
     speed = 0.15 + 0.9 * pct / 100.0
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(green)
     for dd in range(2):
         fx = (phase * speed + dd * 0.5 + idx * 0.23) % 1.0
-        p.drawEllipse(QPointF(5.0 + fx * 78.0, 19.3), 0.95, 0.95)
-    ch = 3.0
-    v = 2.6
-    shell = QPainterPath()
-    shell.moveTo(1.0, 4.0 + ch)
-    shell.lineTo(1.0 + ch, 3.0)
-    shell.lineTo(40.0, 3.0)
-    shell.lineTo(44.0, 3.0 + v)
-    shell.lineTo(48.0, 3.0)
-    shell.lineTo(87.0 - ch, 3.0)
-    shell.lineTo(87.0, 4.0 + ch)
-    shell.lineTo(87.0, 13.0)
-    shell.lineTo(87.0 - ch, 16.0)
-    shell.lineTo(48.0, 16.0)
-    shell.lineTo(44.0, 16.0 - v)
-    shell.lineTo(40.0, 16.0)
-    shell.lineTo(1.0 + ch, 16.0)
-    shell.lineTo(1.0, 13.0)
-    shell.closeSubpath()
+        p.drawEllipse(QPointF(5.0 + fx * 78.0, 19.6), 0.9, 0.9)
+    # ısı dağıtıcı gövde: pahlı uçlu sade kontur
+    body = QPolygonF([QPointF(1.0, 6.5), QPointF(4.0, 3.5), QPointF(84.0, 3.5), QPointF(87.0, 6.5),
+                      QPointF(87.0, 14.5), QPointF(85.5, 16.5), QPointF(2.5, 16.5), QPointF(1.0, 14.5)])
     p.setPen(QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.setBrush(c_dark)
-    p.drawPath(shell)
-    icon_claw(p, 44.0, 3.0 + v - 1.2, True, green)
-    n = 8
-    lit = int(round(n * pct / 100.0))
-    for c in range(n):
-        cxp = 6.0 + c * 9.6 + (3.0 if c >= 4 else 0.0)
-        r = QRectF(cxp, 7.4, 6.6, 5.0)
-        if c < lit:
-            a = 0.55 + 0.45 * math.sin(phase * 3.0 + c * 0.8) ** 2
-            fill = QColor(green)
-            fill.setAlpha(int(65 + 90 * a))
-            p.setPen(QPen(green, 1.0))
-            p.setBrush(fill)
-        else:
-            p.setPen(QPen(c_mid, 1.0))
-            p.setBrush(c_deep)
-        p.drawRoundedRect(r, 0.8, 0.8)
-    hl = (phase * 0.35 + idx * 0.4) % 1.0
-    g = QLinearGradient(1.0, 0.0, 87.0, 0.0)
-    base = QColor(green)
-    base.setAlpha(70)
-    g.setColorAt(0.0, base)
-    g.setColorAt(max(0.0, hl - 0.18), base)
-    g.setColorAt(hl, green)
-    g.setColorAt(min(1.0, hl + 0.18), base)
-    g.setColorAt(1.0, base)
-    p.setPen(QPen(QBrush(g), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(QPointF(1.0 + ch + 1.5, 1.0), QPointF(38.0, 1.0))
-    p.drawLine(QPointF(50.0, 1.0), QPointF(87.0 - ch - 1.5, 1.0))
+    p.drawPolygon(body)
+    # imza 'Z' şeritleri: iki paralel çapraz çizgi, arası saydam vurgu
+    band = QPolygonF([QPointF(57.0, 3.9), QPointF(61.5, 3.9), QPointF(55.5, 16.1), QPointF(51.0, 16.1)])
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_blade)
+    p.drawPolygon(band)
+    p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(57.0, 3.9), QPointF(51.0, 16.1))
+    p.drawLine(QPointF(61.5, 3.9), QPointF(55.5, 16.1))
+    p.setPen(QPen(c_mid, 1.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(65.5, 3.9), QPointF(59.5, 16.1))
+    # gövde üzerinde ince yatay hat (alüminyum kenar)
+    p.drawLine(QPointF(5.0, 13.2), QPointF(48.5, 13.2))
+    p.drawLine(QPointF(64.0, 13.2), QPointF(84.0, 13.2))
+    f = make_font(1, QFont.Weight.Bold)
+    f.setPointSizeF(3.4)
+    p.setFont(f)
+    p.setPen(c_mid)
+    p.drawText(QRectF(6.0, 5.6, 30.0, 6.0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "DDR5")
+    # üst ışık şeridi (difüzör): dolu kısım = RAM kullanımı, üstünde kayan parlak nokta
+    diff = QRectF(4.5, 0.4, 79.0, 2.4)
+    p.setPen(QPen(c_mid, 0.9))
+    p.setBrush(c_deep)
+    p.drawRoundedRect(diff, 1.2, 1.2)
+    lit_w = diff.width() * pct / 100.0
+    if lit_w > 1.0:
+        lit = QRectF(diff.x(), diff.y(), lit_w, diff.height())
+        hl = diff.x() + ((phase * 0.35 + idx * 0.4) % 1.0) * diff.width()
+        g = QLinearGradient(diff.x(), 0.0, diff.right(), 0.0)
+        base = QColor(green)
+        base.setAlpha(150)
+        g.setColorAt(0.0, base)
+        rel = (hl - diff.x()) / diff.width()
+        g.setColorAt(max(0.0, rel - 0.12), base)
+        g.setColorAt(max(0.0, min(1.0, rel)), green)
+        g.setColorAt(min(1.0, rel + 0.12), base)
+        g.setColorAt(1.0, base)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(g))
+        p.drawRoundedRect(lit, 1.2, 1.2)
     p.restore()
 
 
@@ -7405,8 +7464,9 @@ class FullscreenDash(QWidget):
         load = max(0.0, min(100.0, float(t.cpu_load or 0))) / 100.0
         self._glow(p, cx, cy, size * 0.9, size * 0.62, acc,
                    (0.2 + 0.8 * load) * (0.8 + 0.2 * math.sin(self.phase * (2.0 + load * 4.0))))
+        brand, series, model, _lbl = cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))
         draw_am5_cpu_icon(p, cx - size / 2, cy - size / 2, size / 44.0, acc, self.phase,
-                          t.cpu_temp, cpu_model_label(t.cpu_name))
+                          t.cpu_temp, model, brand=brand, series=series)
 
     def _draw_ram_art(self, p, area, acc, sec, pct):
         pct = max(0.0, min(100.0, float(pct or 0)))
