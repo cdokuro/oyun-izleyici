@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.2"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.3"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -3327,6 +3327,7 @@ class HardwareTelemetry:
 EDNA_ACCENT = "#10a6d4"
 MICA_ACCENT = "#60cdff"   # Windows 11 Fluent 2 koyu tema vurgu rengi (RavenSpot "Windows 11 Mica" ile aynı)
 THEMES = ("klasik", "mica", "edna")
+HUD_ICON_K = 0.98   # mini HUD'daki CPU / RAM ikon ölçeği (GPU ikonu 1.0 ölçekte; çizgi kalınlıkları eşit kalsın)
 # Her temanın görünen adı ve varsayılan vurgu rengi. Ayar anahtarı "klasik" geriye uyumluluk için korunur.
 THEME_INFO = {
     "klasik": ("⚡ Neon", "#40ff70"),
@@ -5153,6 +5154,7 @@ class HudWindow(QWidget):
         self.telem_h = TELEM_H if self.show_telem else 0
         self.base_h = 792 + self.header_h + self.telem_h
         self._game_total_cache = ("", "", 0.0, 0.0)
+        self._art_phase = 0.0
         self._hot_since = None
         self._last_thermal_alert = 0.0
         self.drag_pos = None
@@ -5626,13 +5628,20 @@ class HudWindow(QWidget):
                        pos.y() * self.base_h / max(1, self.height()) - self.header_h)
 
     def _on_anim(self):
+        if not self.isVisible():
+            return
+        sx = self.width() / float(self.base_w)
+        sy = self.height() / float(self.base_h)
+        # CPU / RAM ikon animasyonu (kapak parıltısı, çip nabzı, veri noktaları) — yalnızca ikon alanları
+        self._art_phase = (self._art_phase + 0.1) % 1000.0
+        y3 = 382 + self.header_h
+        self.update(QRect(int(4 * sx), int((y3 + 2) * sy), int(56 * sx) + 2, int(52 * sy) + 2))
+        self.update(QRect(int(4 * sx), int((y3 + 148 + 28) * sy), int(212 * sx) + 2, int(30 * sy) + 2))
         rpm = self.telemetry.fan_rpm
-        if rpm <= 0 or not self.isVisible():
+        if rpm <= 0:
             return
         # Dönüş hızı RPM ile orantılı (görsel amaçlı)
         self.telemetry.fan_angle = (self.telemetry.fan_angle + 10.0 + 30.0 * min(1.0, rpm / 3000.0)) % 360.0
-        sx = self.width() / float(self.base_w)
-        sy = self.height() / float(self.base_h)
         # Fan ikonu mantıksal (296, 10, 88, 38) -> x: 296..384 alanında
         self.update(QRect(int(290 * sx), int((4 + self.header_h) * sy), int(98 * sx) + 2, int(52 * sy) + 2))
 
@@ -6382,10 +6391,15 @@ class HudWindow(QWidget):
         # =====================================================================
         # ROW 3 LEFT: R7 7800X3D + 8 Core Bars + RAM GB / Bar / RAM %
         # =====================================================================
-        f_cpu_title = self._font(20)
-        p.setFont(f_cpu_title)
+        # AM5 işlemci ikonu (GPU ikonuyla aynı ölçek ve çizim dili) + CPU adı
+        draw_am5_cpu_icon(p, 10, y_r3 + 6, HUD_ICON_K, green, self._art_phase, t.cpu_temp, text=False)
+        name_x = 10 + 44 * HUD_ICON_K + 6
+        for fsz in (20, 18, 16, 14):
+            p.setFont(self._font(fsz))
+            if p.fontMetrics().horizontalAdvance(t.cpu_name) <= col_split - 8 - name_x:
+                break
         p.setPen(white)
-        p.drawText(QRectF(8, y_r3 + 10, col_split - 16, 36), Qt.AlignmentFlag.AlignCenter, t.cpu_name)
+        p.drawText(QRectF(name_x, y_r3 + 10, col_split - 8 - name_x, 36), Qt.AlignmentFlag.AlignCenter, t.cpu_name)
 
         # Neon green line under CPU title
         p.setPen(QPen(green, 3))
@@ -6420,16 +6434,23 @@ class HudWindow(QWidget):
         p.setFont(f_ram_gb)
         p.setPen(white)
         p.drawText(
-            QRectF(8, y_ram_div + 10, col_split - 16, 28),
+            QRectF(8, y_ram_div + 4, col_split - 16, 26),
             Qt.AlignmentFlag.AlignCenter,
             f"{t.ram_used_gb:.1f} / {t.ram_total_gb:.1f} GB"
         )
 
+        # İki DDR5 modülü (GPU ikonuyla aynı ölçek ve çizim dili), doluluk kadar çip yanar
+        stick_w = 88 * HUD_ICON_K
+        sx0 = (col_split - (2 * stick_w + 8)) / 2.0
+        for si in range(2):
+            draw_ddr5_stick_icon(p, sx0 + si * (stick_w + 8), y_ram_div + 32, HUD_ICON_K, green,
+                                 t.ram_pct, self._art_phase, si)
+
         # RAM Progress Bar
         rbar_x = 14
         rbar_w = col_split - 28
-        rbar_y = y_ram_div + 44
-        rbar_h = 13
+        rbar_y = y_ram_div + 58
+        rbar_h = 8
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(green_dim)
         p.drawRoundedRect(QRectF(rbar_x, rbar_y, rbar_w, rbar_h), 4, 4)
@@ -6441,7 +6462,7 @@ class HudWindow(QWidget):
         f_ram_pct = self._font(20)
         p.setFont(f_ram_pct)
         p.setPen(green)
-        p.drawText(QRectF(8, y_ram_div + 64, col_split - 16, 36), Qt.AlignmentFlag.AlignCenter, f"RAM {t.ram_pct} %")
+        p.drawText(QRectF(8, y_ram_div + 68, col_split - 16, 34), Qt.AlignmentFlag.AlignCenter, f"RAM {t.ram_pct} %")
 
         # DDR5 6000 MT/s label (RAM yazısının hemen altında)
         f_ddr = self._font(13)
@@ -6585,6 +6606,182 @@ class HudWindow(QWidget):
 # =============================================================================
 # TAM EKRAN PANO (sol monitör) — HUD verisinin büyük ekran görünümü
 # =============================================================================
+# =============================================================================
+# DONANIM İKONLARI — ekran kartı ikonuyla (HudWindow._draw_gpu_3fan_icon) aynı çizim dili:
+# tek renkten palet, 1.7 / 1.3 / 1.0 çizgi kalınlıkları, pahlı köşeler, V girintiler, pençe aksanları.
+# Hem tam ekran pano hem mini HUD kullanır.
+# =============================================================================
+def icon_palette(color):
+    g = QColor(color)
+    c_mid = QColor(g)
+    c_mid.setAlpha(135)
+    c_dark = QColor(g.red() // 6, g.green() // 6, g.blue() // 6)
+    c_deep = QColor(g.red() // 11, g.green() // 11, g.blue() // 11)
+    c_blade = QColor(g)
+    c_blade.setAlpha(65)
+    return g, c_mid, c_dark, c_deep, c_blade
+
+
+def icon_claw(p, vx, vy, down, color):
+    """GPU kasasındaki V-girinti 'pençe' aksanı (aynı ölçü ve kalınlık)."""
+    d = 1.0 if down else -1.0
+    p.setPen(QPen(color, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(vx - 2.2, vy + 1.5 * d), QPointF(vx + 1.2, vy + 5.2 * d))
+    p.drawLine(QPointF(vx + 2.2, vy + 1.5 * d), QPointF(vx - 1.2, vy + 5.2 * d))
+
+
+def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=True):
+    """AMD AM5 işlemci ikonu, 44 x 44 birim (x, y sol üst; k ölçek). Pahlı alt tabaka, iki yanında
+    V-oyuklu kapak ve kapasitörler, pençe aksanları, AMD / RYZEN / model yazısı, kapakta kayan
+    vurgu çizgisi ve sıcaklık noktası."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    ch = 4.5
+    sub = QPolygonF([QPointF(ch, 1), QPointF(44 - ch, 1), QPointF(43, ch), QPointF(43, 44 - ch),
+                     QPointF(44 - ch, 43), QPointF(ch, 43), QPointF(1, 44 - ch), QPointF(1, ch)])
+    p.setPen(QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_deep)
+    p.drawPolygon(sub)
+    x0, y0, x1, y1 = 6.0, 6.0, 38.0, 38.0
+    d = 4.2
+    notches = ((12.0, 18.5), (25.5, 32.0))
+    pts = [QPointF(x0 + 2.0, y0), QPointF(x1 - 2.0, y0), QPointF(x1, y0 + 2.0)]
+    for a, b in notches:
+        pts += [QPointF(x1, a), QPointF(x1 - d, a + 1.6), QPointF(x1 - d, b - 1.6), QPointF(x1, b)]
+    pts += [QPointF(x1, y1 - 2.0), QPointF(x1 - 2.0, y1), QPointF(x0 + 2.0, y1), QPointF(x0, y1 - 2.0)]
+    for a, b in reversed(notches):
+        pts += [QPointF(x0, b), QPointF(x0 + d, b - 1.6), QPointF(x0 + d, a + 1.6), QPointF(x0, a)]
+    pts += [QPointF(x0, y0 + 2.0)]
+    ihs = QPolygonF(pts)
+    p.setPen(QPen(c_mid, 1.0))
+    p.setBrush(c_blade)
+    for a, b in notches:
+        for col_x in (x0 + 0.6, x1 - 3.4):
+            for k_row in range(2):
+                p.drawRoundedRect(QRectF(col_x, a + 1.4 + k_row * 2.6, 2.8, 1.9), 0.5, 0.5)
+    p.setPen(QPen(green, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_dark)
+    p.drawPolygon(ihs)
+    pos = (phase * 0.28) % 1.7 - 0.35
+    if -0.2 < pos < 1.2:
+        clip = QPainterPath()
+        clip.addPolygon(ihs)
+        p.save()
+        p.setClipPath(clip)
+        sx = x0 + (x1 - x0 + 20) * pos - 10
+        sheen = QColor(green)
+        sheen.setAlpha(110)
+        p.setPen(QPen(sheen, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(sx - 6, y1 + 2), QPointF(sx + 6, y0 - 2))
+        sheen.setAlpha(45)
+        p.setPen(QPen(sheen, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(sx - 6, y1 + 2), QPointF(sx + 6, y0 - 2))
+        p.restore()
+    icon_claw(p, 22.0, y0 - 0.2, True, green)
+    icon_claw(p, 22.0, y1 + 0.2, False, green)
+    if text:
+        f = make_font(1)
+        f.setPointSizeF(5.2)
+        p.setFont(f)
+        p.setPen(green)
+        p.drawText(QRectF(x0 + d, 12.5, (x1 - x0) - 2 * d, 7.0), Qt.AlignmentFlag.AlignCenter, "AMD")
+        f2 = make_font(1, QFont.Weight.Bold)
+        f2.setPointSizeF(3.1)
+        p.setFont(f2)
+        p.setPen(c_mid)
+        p.drawText(QRectF(x0 + d, 19.5, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, "RYZEN")
+        if model:
+            p.drawText(QRectF(x0 + d, 24.0, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, model[:10])
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(temp_color(cpu_temp, green, True))
+    p.drawEllipse(QPointF(31.0, 32.5), 1.25, 1.25)
+    p.restore()
+
+
+def cpu_model_label(cpu_name):
+    m = (cpu_name or "").replace("AMD", "").replace("Ryzen", "").replace("RYZEN", "").strip()
+    return m.split()[-1][:10] if m else ""
+
+
+def draw_ddr5_stick_icon(p, x, y, k, color, pct, phase, idx=0):
+    """Tek DDR5 modülü, 88 x 22 birim (x, y sol üst; k ölçek). Pahlı, ortası V-girintili ve pençeli
+    kasa; doluluk kadar yanan 8 çip yuvası; çentikli kontaklarda akan veri noktaları; üst kenarda
+    kayan ışık."""
+    pct = max(0.0, min(100.0, float(pct or 0)))
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    p.setPen(QPen(c_mid, 1.0))
+    p.setBrush(c_deep)
+    p.drawRoundedRect(QRectF(3.0, 15.0, 82.0, 6.2), 1.0, 1.0)
+    notch_x = 38.0
+    p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    xx = 5.0
+    while xx < 83.5:
+        if abs(xx - notch_x) > 1.6:
+            p.drawLine(QPointF(xx, 18.2), QPointF(xx, 20.4))
+        xx += 1.9
+    speed = 0.15 + 0.9 * pct / 100.0
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    for dd in range(2):
+        fx = (phase * speed + dd * 0.5 + idx * 0.23) % 1.0
+        p.drawEllipse(QPointF(5.0 + fx * 78.0, 19.3), 0.95, 0.95)
+    ch = 3.0
+    v = 2.6
+    shell = QPainterPath()
+    shell.moveTo(1.0, 4.0 + ch)
+    shell.lineTo(1.0 + ch, 3.0)
+    shell.lineTo(40.0, 3.0)
+    shell.lineTo(44.0, 3.0 + v)
+    shell.lineTo(48.0, 3.0)
+    shell.lineTo(87.0 - ch, 3.0)
+    shell.lineTo(87.0, 4.0 + ch)
+    shell.lineTo(87.0, 13.0)
+    shell.lineTo(87.0 - ch, 16.0)
+    shell.lineTo(48.0, 16.0)
+    shell.lineTo(44.0, 16.0 - v)
+    shell.lineTo(40.0, 16.0)
+    shell.lineTo(1.0 + ch, 16.0)
+    shell.lineTo(1.0, 13.0)
+    shell.closeSubpath()
+    p.setPen(QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_dark)
+    p.drawPath(shell)
+    icon_claw(p, 44.0, 3.0 + v - 1.2, True, green)
+    n = 8
+    lit = int(round(n * pct / 100.0))
+    for c in range(n):
+        cxp = 6.0 + c * 9.6 + (3.0 if c >= 4 else 0.0)
+        r = QRectF(cxp, 7.4, 6.6, 5.0)
+        if c < lit:
+            a = 0.55 + 0.45 * math.sin(phase * 3.0 + c * 0.8) ** 2
+            fill = QColor(green)
+            fill.setAlpha(int(65 + 90 * a))
+            p.setPen(QPen(green, 1.0))
+            p.setBrush(fill)
+        else:
+            p.setPen(QPen(c_mid, 1.0))
+            p.setBrush(c_deep)
+        p.drawRoundedRect(r, 0.8, 0.8)
+    hl = (phase * 0.35 + idx * 0.4) % 1.0
+    g = QLinearGradient(1.0, 0.0, 87.0, 0.0)
+    base = QColor(green)
+    base.setAlpha(70)
+    g.setColorAt(0.0, base)
+    g.setColorAt(max(0.0, hl - 0.18), base)
+    g.setColorAt(hl, green)
+    g.setColorAt(min(1.0, hl + 0.18), base)
+    g.setColorAt(1.0, base)
+    p.setPen(QPen(QBrush(g), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(1.0 + ch + 1.5, 1.0), QPointF(38.0, 1.0))
+    p.drawLine(QPointF(50.0, 1.0), QPointF(87.0 - ch - 1.5, 1.0))
+    p.restore()
+
+
 class FullscreenDash(QWidget):
     """Sol monitörü kaplayan tam ekran izleme panosu. Veriyi HUD'un telemetrisinden alır,
     son 5 dakikayı kendi geçmişinde tutar; aktif tema ve vurgu rengiyle çizilir.
@@ -7066,26 +7263,6 @@ class FullscreenDash(QWidget):
         self.hud._draw_gpu_3fan_icon(p, 0, 0, 88, 38, acc, self.fan_angle)
         p.restore()
 
-    @staticmethod
-    def _icon_palette(color):
-        """Ekran kartı ikonuyla (HudWindow._draw_gpu_3fan_icon) birebir aynı tek-renk palet."""
-        g = QColor(color)
-        c_mid = QColor(g)
-        c_mid.setAlpha(135)
-        c_dark = QColor(g.red() // 6, g.green() // 6, g.blue() // 6)
-        c_deep = QColor(g.red() // 11, g.green() // 11, g.blue() // 11)
-        c_blade = QColor(g)
-        c_blade.setAlpha(65)
-        return g, c_mid, c_dark, c_deep, c_blade
-
-    @staticmethod
-    def _claw(p, vx, vy, down, color):
-        """GPU kasasındaki V-girinti 'pençe' aksanı (aynı ölçü ve kalınlık)."""
-        d = 1.0 if down else -1.0
-        p.setPen(QPen(color, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(vx - 2.2, vy + 1.5 * d), QPointF(vx + 1.2, vy + 5.2 * d))
-        p.drawLine(QPointF(vx + 2.2, vy + 1.5 * d), QPointF(vx - 1.2, vy + 5.2 * d))
-
     def _glow(self, p, cx, cy, rx, ry, color, strength):
         glow = QRadialGradient(QPointF(cx, cy), max(rx, ry))
         ga = QColor(color)
@@ -7097,173 +7274,20 @@ class FullscreenDash(QWidget):
         p.drawEllipse(QPointF(cx, cy), rx, ry)
 
     def _draw_cpu_art(self, p, cx, cy, size, acc, t):
-        """AMD AM5 işlemci, ekran kartı ikonunun çizim diliyle: pahlı alt tabaka, iki yanında V-oyuklu
-        'ahtapot' kapak, oyuklarda kapasitörler, pençe aksanları. Yükle nabız gibi atan ışıma,
-        kapakta gezen vurgu çizgisi, sıcaklık noktası."""
         load = max(0.0, min(100.0, float(t.cpu_load or 0))) / 100.0
         self._glow(p, cx, cy, size * 0.9, size * 0.62, acc,
                    (0.2 + 0.8 * load) * (0.8 + 0.2 * math.sin(self.phase * (2.0 + load * 4.0))))
-        k = size / 44.0                       # ikon birimi: 44 x 44
-        green, c_mid, c_dark, c_deep, c_blade = self._icon_palette(acc)
-        p.save()
-        p.translate(cx - 22 * k, cy - 22 * k)
-        p.scale(k, k)
-        # 1. Alt tabaka: GPU kasası gibi pahlı kontur
-        ch = 4.5
-        sub = QPolygonF([QPointF(ch, 1), QPointF(44 - ch, 1), QPointF(43, ch), QPointF(43, 44 - ch),
-                         QPointF(44 - ch, 43), QPointF(ch, 43), QPointF(1, 44 - ch), QPointF(1, ch)])
-        p.setPen(QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(c_deep)
-        p.drawPolygon(sub)
-        # pin-1 üçgeni
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(green)
-        p.drawPolygon(QPolygonF([QPointF(4.2, 39.8), QPointF(4.2, 35.0), QPointF(9.0, 39.8)]))
-        # 2. Kapak (IHS): sol ve sağ kenarda ikişer V-oyuk
-        x0, y0, x1, y1 = 6.0, 6.0, 38.0, 38.0
-        d = 4.2                                   # oyuk derinliği
-        notches = ((12.0, 18.5), (25.5, 32.0))
-        pts = [QPointF(x0 + 2.0, y0), QPointF(x1 - 2.0, y0), QPointF(x1, y0 + 2.0)]
-        for a, b in notches:                       # sağ kenar, yukarıdan aşağı
-            pts += [QPointF(x1, a), QPointF(x1 - d, a + 1.6), QPointF(x1 - d, b - 1.6), QPointF(x1, b)]
-        pts += [QPointF(x1, y1 - 2.0), QPointF(x1 - 2.0, y1), QPointF(x0 + 2.0, y1), QPointF(x0, y1 - 2.0)]
-        for a, b in reversed(notches):             # sol kenar, aşağıdan yukarı
-            pts += [QPointF(x0, b), QPointF(x0 + d, b - 1.6), QPointF(x0 + d, a + 1.6), QPointF(x0, a)]
-        pts += [QPointF(x0, y0 + 2.0)]
-        ihs = QPolygonF(pts)
-        # oyuklardaki kapasitörler (fan yuvası dili: ince orta ton kontur + saydam vurgu dolgu)
-        p.setPen(QPen(c_mid, 1.0))
-        p.setBrush(c_blade)
-        for a, b in notches:
-            for col_x in (x0 + 0.6, x1 - 3.4):
-                for k_row in range(2):
-                    p.drawRoundedRect(QRectF(col_x, a + 1.4 + k_row * 2.6, 2.8, 1.9), 0.5, 0.5)
-        p.setPen(QPen(green, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(c_dark)
-        p.drawPolygon(ihs)
-        # gezen vurgu çizgisi (kapağa kırpılmış çapraz parıltı)
-        pos = (self.phase * 0.28) % 1.7 - 0.35
-        if -0.2 < pos < 1.2:
-            clip = QPainterPath()
-            clip.addPolygon(ihs)
-            p.save()
-            p.setClipPath(clip)
-            sx = x0 + (x1 - x0 + 20) * pos - 10
-            sheen = QColor(green)
-            sheen.setAlpha(110)
-            p.setPen(QPen(sheen, 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(sx - 6, y1 + 2), QPointF(sx + 6, y0 - 2))
-            sheen.setAlpha(45)
-            p.setPen(QPen(sheen, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(sx - 6, y1 + 2), QPointF(sx + 6, y0 - 2))
-            p.restore()
-        # pençe aksanları (üst ve alt kenar ortası)
-        self._claw(p, 22.0, y0 - 0.2, True, green)
-        self._claw(p, 22.0, y1 + 0.2, False, green)
-        # yazılar: AMD (vurgu), RYZEN + model (orta ton)
-        f = make_font(1)
-        f.setPointSizeF(5.2)
-        p.setFont(f)
-        p.setPen(green)
-        p.drawText(QRectF(x0 + d, 12.5, (x1 - x0) - 2 * d, 7.0), Qt.AlignmentFlag.AlignCenter, "AMD")
-        f2 = make_font(1, QFont.Weight.Bold)
-        f2.setPointSizeF(3.1)
-        p.setFont(f2)
-        p.setPen(c_mid)
-        p.drawText(QRectF(x0 + d, 19.5, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, "RYZEN")
-        model = (t.cpu_name or "").replace("AMD", "").replace("Ryzen", "").replace("RYZEN", "").strip()
-        model = model.split()[-1][:10] if model else ""
-        p.drawText(QRectF(x0 + d, 24.0, (x1 - x0) - 2 * d, 5.0), Qt.AlignmentFlag.AlignCenter, model)
-        # sıcaklık noktası (GPU fan göbeği gibi dolu nokta)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(temp_color(t.cpu_temp, green, True))
-        p.drawEllipse(QPointF(31.0, 32.5), 1.25, 1.25)
-        p.restore()
+        draw_am5_cpu_icon(p, cx - size / 2, cy - size / 2, size / 44.0, acc, self.phase,
+                          t.cpu_temp, cpu_model_label(t.cpu_name))
 
     def _draw_ram_art(self, p, area, acc, sec, pct):
-        """İki DDR5 modülü, ekran kartı ikonunun çizim diliyle: pahlı ve V-girintili ısı dağıtıcı kasa,
-        üst kenarda akan ışık şeridi, doluluk kadar yanan çip yuvaları, kontaklarda akan veri noktası."""
         pct = max(0.0, min(100.0, float(pct or 0)))
-        k = area.width() / 88.0                   # ikon birimi: 88 x 22 (bir modül)
-        green, c_mid, c_dark, c_deep, c_blade = self._icon_palette(acc)
+        k = area.width() / 88.0
         self._glow(p, area.center().x(), area.center().y(), area.width() * 0.55, area.height() * 0.6,
                    acc, 0.15 + 0.6 * pct / 100.0)
         gap_u = (area.height() / k - 2 * 22.0)
         for i in range(2):
-            p.save()
-            p.translate(area.x(), area.y() + i * (22.0 + gap_u) * k)
-            p.scale(k, k)
-            # PCB + kontaklar (alt şerit)
-            p.setPen(QPen(c_mid, 1.0))
-            p.setBrush(c_deep)
-            p.drawRoundedRect(QRectF(3.0, 15.0, 82.0, 6.2), 1.0, 1.0)
-            notch_x = 38.0
-            p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            xx = 5.0
-            while xx < 83.5:
-                if abs(xx - notch_x) > 1.6:
-                    p.drawLine(QPointF(xx, 18.2), QPointF(xx, 20.4))
-                xx += 1.9
-            # kontaklarda akan veri noktaları (yükle hızlanır)
-            speed = 0.15 + 0.9 * pct / 100.0
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(green)
-            for d in range(2):
-                fx = (self.phase * speed + d * 0.5 + i * 0.23) % 1.0
-                p.drawEllipse(QPointF(5.0 + fx * 78.0, 19.3), 0.95, 0.95)
-            # 1. Isı dağıtıcı kasa: GPU kasası gibi pahlı, ortada V-girintili
-            ch = 3.0
-            v = 2.6
-            shell = QPainterPath()
-            shell.moveTo(1.0, 4.0 + ch)
-            shell.lineTo(1.0 + ch, 3.0)
-            shell.lineTo(40.0, 3.0)
-            shell.lineTo(44.0, 3.0 + v)
-            shell.lineTo(48.0, 3.0)
-            shell.lineTo(87.0 - ch, 3.0)
-            shell.lineTo(87.0, 4.0 + ch)
-            shell.lineTo(87.0, 13.0)
-            shell.lineTo(87.0 - ch, 16.0)
-            shell.lineTo(48.0, 16.0)
-            shell.lineTo(44.0, 16.0 - v)
-            shell.lineTo(40.0, 16.0)
-            shell.lineTo(1.0 + ch, 16.0)
-            shell.lineTo(1.0, 13.0)
-            shell.closeSubpath()
-            p.setPen(QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            p.setBrush(c_dark)
-            p.drawPath(shell)
-            self._claw(p, 44.0, 3.0 + v - 1.2, True, green)
-            # çip yuvaları: doluluk kadarı yanar (fan pervanesi dolgusu + vurgu kontur)
-            n = 8
-            lit = int(round(n * pct / 100.0))
-            for c in range(n):
-                cxp = 6.0 + c * 9.6 + (3.0 if c >= 4 else 0.0)
-                r = QRectF(cxp, 7.4, 6.6, 5.0)
-                if c < lit:
-                    a = 0.55 + 0.45 * math.sin(self.phase * 3.0 + c * 0.8) ** 2
-                    fill = QColor(green)
-                    fill.setAlpha(int(65 + 90 * a))
-                    p.setPen(QPen(green, 1.0))
-                    p.setBrush(fill)
-                else:
-                    p.setPen(QPen(c_mid, 1.0))
-                    p.setBrush(c_deep)
-                p.drawRoundedRect(r, 0.8, 0.8)
-            # üst kenarda akan ışık şeridi (tek renk: vurgunun parlak tepesi kasa boyunca kayar)
-            hl = (self.phase * 0.35 + i * 0.4) % 1.0
-            g = QLinearGradient(1.0, 0.0, 87.0, 0.0)
-            base = QColor(green)
-            base.setAlpha(70)
-            g.setColorAt(0.0, base)
-            g.setColorAt(max(0.0, hl - 0.18), base)
-            g.setColorAt(hl, green)
-            g.setColorAt(min(1.0, hl + 0.18), base)
-            g.setColorAt(1.0, base)
-            p.setPen(QPen(QBrush(g), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(1.0 + ch + 1.5, 1.0), QPointF(38.0, 1.0))
-            p.drawLine(QPointF(50.0, 1.0), QPointF(87.0 - ch - 1.5, 1.0))
-            p.restore()
+            draw_ddr5_stick_icon(p, area.x(), area.y() + i * (22.0 + gap_u) * k, k, acc, pct, self.phase, i)
 
     def _draw_header(self, p, t):
         import datetime
