@@ -3316,6 +3316,56 @@ class HardwareTelemetry:
 # DİNAMİK TEMA PALETİ (Klasik + Seçili Renk / KDE Edna Teması)
 # =============================================================================
 EDNA_ACCENT = "#10a6d4"
+MICA_ACCENT = "#60cdff"   # Windows 11 Fluent 2 koyu tema vurgu rengi (RavenSpot "Windows 11 Mica" ile aynı)
+THEMES = ("klasik", "mica", "edna")
+# Her temanın görünen adı ve varsayılan vurgu rengi. Ayar anahtarı "klasik" geriye uyumluluk için korunur.
+THEME_INFO = {
+    "klasik": ("⚡ Neon", "#40ff70"),
+    "mica": ("🪟 Windows 11 Mica", MICA_ACCENT),
+    "edna": ("🏞️ Edna (KDE)", EDNA_ACCENT),
+}
+
+
+def theme_default_accent(theme):
+    return THEME_INFO.get(theme, THEME_INFO["klasik"])[1]
+
+
+def win11_backdrop_supported():
+    """Mica/Acrylic sistem arka planı (DWMWA_SYSTEMBACKDROP_TYPE) Windows 11 22H2 (22621) ve sonrası."""
+    if not IS_WIN:
+        return False
+    try:
+        return sys.getwindowsversion().build >= 22621
+    except Exception:
+        return False
+
+
+def apply_win11_backdrop(widget, on=True, kind=2):
+    """Pencereye gerçek Windows 11 Mica (kind=2) / Acrylic (3) arka planı uygular ya da kaldırır.
+    Qt penceresi WA_TranslucentBackground ile çizilmeli; yarı saydam boyanan yerlerden cam görünür.
+    Desteklenmiyorsa False döner (tema yine de düz Fluent renkleriyle çizilir)."""
+    if not win11_backdrop_supported():
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        hwnd = wintypes.HWND(int(widget.winId()))
+        dwm = ctypes.windll.dwmapi
+
+        def _set(attr, val):
+            v = ctypes.c_int(val)
+            return dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
+
+        class _MARGINS(ctypes.Structure):
+            _fields_ = [("l", ctypes.c_int), ("r", ctypes.c_int), ("t", ctypes.c_int), ("b", ctypes.c_int)]
+
+        m = _MARGINS(-1, -1, -1, -1) if on else _MARGINS(0, 0, 0, 0)
+        dwm.DwmExtendFrameIntoClientArea(hwnd, ctypes.byref(m))
+        _set(20, 1)                       # DWMWA_USE_IMMERSIVE_DARK_MODE: koyu başlık çubuğu
+        _set(33, 2 if on else 0)          # DWMWA_WINDOW_CORNER_PREFERENCE: yuvarlak köşe
+        return _set(38, kind if on else 1) == 0   # DWMWA_SYSTEMBACKDROP_TYPE: 2 Mica, 3 Acrylic, 1 yok
+    except Exception:
+        return False
 
 
 def _mix_hex(base_rgb, acc_rgb, ratio):
@@ -3326,26 +3376,51 @@ def _mix_hex(base_rgb, acc_rgb, ratio):
 
 
 def theme_palette(theme="klasik", accent_hex="#40ff70"):
-    """Aktif panel temasına (Edna veya Klasik + vurgu rengi) uygun pencere/menü renk paleti."""
+    """Aktif panel temasına (Neon / Windows 11 Mica / Edna) ve seçili vurgu rengine uygun pencere/menü paleti."""
+    if theme in ("edna", "mica"):
+        ac = QColor(accent_hex)
+        if not ac.isValid():
+            ac = QColor(theme_default_accent(theme))
+        acc_rgb = (ac.red(), ac.green(), ac.blue())
     if theme == "edna":
         return {
-            "accent": EDNA_ACCENT,
+            "accent": ac.name(),
             "bg": "#263238",
             "surface": "#2c3a41",
             "surface_alt": "#314048",
             "surface_hi": "#37474f",
-            "hover": "#1f4656",
+            "hover": _mix_hex((38, 50, 56), acc_rgb, 0.22),
             "border": "#3e5059",
             "border_strong": "#546e7a",
             "text": "#edf0f2",
             "text_dim": "#9eb0ba",
-            "upd_bg": "#173f50",
-            "upd_hover": "#1e5870",
+            "upd_bg": _mix_hex((38, 50, 56), acc_rgb, 0.18),
+            "upd_hover": _mix_hex((38, 50, 56), acc_rgb, 0.32),
             "danger_border": "#9e3f3f",
             "danger_hover_bg": "#4a2328",
             "danger_text": "#ff7a7a",
             "pos_text": "#3ddc84",
             "neg_text": "#ff6b6b",
+        }
+    if theme == "mica":   # Windows 11 Fluent 2 koyu (Mica) — RavenSpot "Windows 11 Mica" ile aynı tonlar
+        return {
+            "accent": ac.name(),
+            "bg": "#1d2129",
+            "surface": "#232833",
+            "surface_alt": "#282e39",
+            "surface_hi": "#2d3440",
+            "hover": _mix_hex((35, 40, 51), acc_rgb, 0.16),
+            "border": "#313845",
+            "border_strong": "#3f4756",
+            "text": "#f5f7fa",
+            "text_dim": "#9aa5b5",
+            "upd_bg": _mix_hex((29, 33, 41), acc_rgb, 0.16),
+            "upd_hover": _mix_hex((29, 33, 41), acc_rgb, 0.28),
+            "danger_border": "#a33d45",
+            "danger_hover_bg": "#442227",
+            "danger_text": "#ff99a4",
+            "pos_text": "#7ee081",
+            "neg_text": "#ff99a4",
         }
     c = QColor(accent_hex)
     if not c.isValid():
@@ -3372,11 +3447,17 @@ def theme_palette(theme="klasik", accent_hex="#40ff70"):
     }
 
 
-def build_history_style(theme="klasik", accent_hex="#40ff70"):
+def build_history_style(theme="klasik", accent_hex="#40ff70", mica_native=False):
     p = theme_palette(theme, accent_hex)
+    if theme == "mica":
+        bg = "transparent" if mica_native else p["bg"]
+        font = "'Segoe UI Variable Text', 'Segoe UI', Arial, sans-serif"
+    else:
+        bg = p["bg"]
+        font = "'Noto Sans', 'Segoe UI', Arial, sans-serif"
     return f"""
-QWidget, QDialog {{ background-color: {p['bg']}; color: {p['text']};
-                    font-family: 'Noto Sans', 'Segoe UI', Arial, sans-serif; font-size: 13px; }}
+QWidget, QDialog {{ background-color: {bg}; color: {p['text']};
+                    font-family: {font}; font-size: 13px; }}
 QLabel {{ background: transparent; }}
 QLabel#title {{ color: {p['accent']}; font-size: 22px; font-weight: 900; }}
 QLabel#totals {{ color: {p['text']}; font-size: 15px; font-weight: 700; }}
@@ -3384,7 +3465,7 @@ QLabel#gameSummary {{ color: {p['accent']}; font-size: 14px; font-weight: 700; p
                       border: 1px solid {p['border_strong']}; border-radius: 6px; background: {p['surface']}; }}
 QLabel#footer {{ color: {p['text_dim']}; font-size: 11px; }}
 QFrame#cmpBanner {{ background: {p['surface']}; border: 1px solid {p['accent']}; border-radius: 8px; }}
-QTabWidget::pane {{ border: 1px solid {p['border_strong']}; border-radius: 6px; background: {p['bg']}; }}
+QTabWidget::pane {{ border: 1px solid {p['border_strong']}; border-radius: 6px; background: {bg}; }}
 QTabBar::tab {{ background: {p['surface']}; color: {p['text_dim']}; padding: 8px 18px; font-weight: 700;
                 border: 1px solid {p['border']}; border-bottom: none; border-top-left-radius: 6px;
                 border-top-right-radius: 6px; margin-right: 2px; }}
@@ -3415,11 +3496,26 @@ QLineEdit, QPlainTextEdit {{ background: {p['surface']}; color: {p['text']};
 QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {p['accent']}; }}
 QCheckBox {{ color: {p['text']}; spacing: 6px; }}
 QMessageBox QLabel {{ color: {p['text']}; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle {{ background: {p['border_strong']}; border-radius: 3px; min-height: 24px; min-width: 24px; }}
+QScrollBar::handle:hover {{ background: {p['text_dim']}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 """
 
 
 def build_menu_style(theme="klasik", accent_hex="#40ff70"):
     p = theme_palette(theme, accent_hex)
+    if theme == "mica":   # Windows 11 bağlam menüsü görünümü: ince kenar, yuvarlak seçim, normal kalınlık
+        return f"""
+QMenu {{ background-color: {p['surface']}; color: {p['text']}; border: 1px solid {p['border_strong']};
+         border-radius: 8px; padding: 4px; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 13px; }}
+QMenu::item {{ padding: 6px 22px 6px 14px; border-radius: 4px; margin: 1px 2px; }}
+QMenu::item:selected {{ background-color: {p['hover']}; color: {p['text']}; }}
+QMenu::item:disabled {{ color: {p['text_dim']}; }}
+QMenu::separator {{ height: 1px; background: {p['border']}; margin: 4px 10px; }}
+"""
     return f"""
 QMenu {{ background-color: {p['surface']}; color: {p['text']}; border: 1px solid {p['accent']}; font-weight: bold; }}
 QMenu::item {{ padding: 6px 20px; }}
@@ -3908,7 +4004,7 @@ class HistoryWindow(QWidget):
         super().__init__()
         self.store = store
         self.sync = sync
-        self.theme = theme if theme in ("klasik", "edna") else "klasik"
+        self.theme = theme if theme in THEMES else "klasik"
         self.accent_hex = accent_hex or "#40ff70"
         self._act_store = None
         self._pci = None
@@ -4253,10 +4349,22 @@ class HistoryWindow(QWidget):
         self.refresh_timer.start(30000)
         self.refresh()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.theme == "mica":
+            apply_win11_backdrop(self, True, kind=2)
+
     def apply_theme(self, theme, accent_hex):
-        self.theme = theme if theme in ("klasik", "edna") else "klasik"
+        self.theme = theme if theme in THEMES else "klasik"
         self.accent_hex = accent_hex or "#40ff70"
-        self.setStyleSheet(build_history_style(self.theme, self.accent_hex))
+        # Mica temasında (Windows 11 22H2+) pencere zemini saydam boyanır, arkasında gerçek Mica görünür
+        mica_native = self.theme == "mica" and win11_backdrop_supported()
+        if mica_native and not self.testAttribute(Qt.WidgetAttribute.WA_TranslucentBackground):
+            self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        if self.isVisible():
+            apply_win11_backdrop(self, self.theme == "mica", kind=2)
+        self.setStyleSheet(build_history_style(self.theme, self.accent_hex,
+                                               mica_native=self.theme == "mica" and mica_native))
         if hasattr(self, "timeline_widget"):
             self.timeline_widget.set_theme(self.theme, self.accent_hex)
         if hasattr(self, "cmp_bars"):
@@ -5006,7 +5114,7 @@ class HudWindow(QWidget):
         self.show_clock = self.settings.value("show_clock", True, type=bool)
         self.show_telem = self.settings.value("show_telem", True, type=bool)
         self.theme = self.settings.value("theme", "klasik", type=str)
-        if self.theme not in ("klasik", "edna"):
+        if self.theme not in THEMES:
             self.theme = "klasik"
         self.header_h = HEADER_H if self.show_clock else 0
         self.telem_h = TELEM_H if self.show_telem else 0
@@ -5082,10 +5190,18 @@ class HudWindow(QWidget):
         if self.history_win is not None:
             self.history_win.apply_theme(self.theme, self.accent_hex)
 
+    def _theme_accent(self, theme):
+        """Temanın en son seçilen rengi (her tema kendi rengini hatırlar), yoksa varsayılanı."""
+        hx = self.settings.value(f"accent_{theme}", "", type=str)
+        return hx if QColor(hx).isValid() else theme_default_accent(theme)
+
     def set_theme(self, name):
-        self.theme = name if name in ("klasik", "edna") else "klasik"
-        if self.theme == "edna":
-            self.accent_hex = EDNA_ACCENT
+        name = name if name in THEMES else "klasik"
+        if "--snapshot" not in sys.argv:
+            self.settings.setValue(f"accent_{self.theme}", self.accent_hex)
+        self.theme = name
+        self.accent_hex = self._theme_accent(name)
+        self._apply_backdrop()
         self.save_settings()
         self._sync_history_theme()
         self.update()
@@ -5112,15 +5228,17 @@ class HudWindow(QWidget):
     def set_accent_color(self, hex_code):
         c = QColor(hex_code)
         if c.isValid():
-            self.theme = "klasik"
             self.accent_hex = c.name()
+            if "--snapshot" not in sys.argv:
+                self.settings.setValue(f"accent_{self.theme}", self.accent_hex)
             self.save_settings()
             self._sync_history_theme()
             self.update()
 
     def pick_accent_color(self):
         from PySide6.QtWidgets import QColorDialog
-        c = QColorDialog.getColor(QColor(self.accent_hex), self, "Panel Tema Rengini Seç (Renk Çarkı)")
+        title = f"{THEME_INFO[self.theme][0]} — Tema Rengini Seç (Renk Çarkı)"
+        c = QColorDialog.getColor(QColor(self.accent_hex), self, title)
         if c.isValid():
             self.set_accent_color(c.name())
 
@@ -5135,10 +5253,18 @@ class HudWindow(QWidget):
             ("#ff6b00", "🟠 Turuncu (MSI / Ryzen)"),
             ("#ffffff", "⚪ Saf Beyaz (Monokrom)"),
         ]
-        act_edna = menu.addAction("🏞️ Edna Teması (KDE ile uyumlu)")
-        act_edna.setCheckable(True)
-        act_edna.setChecked(self.theme == "edna")
-        act_edna.triggered.connect(lambda _=False: self.set_theme("klasik" if self.theme == "edna" else "edna"))
+        from PySide6.QtGui import QActionGroup
+        tsub = self._submenu(menu, "🖌️ Tema")
+        tgroup = QActionGroup(tsub)
+        tgroup.setExclusive(True)
+        theme_acts = []
+        for key in THEMES:
+            ta = tsub.addAction(THEME_INFO[key][0])
+            ta.setCheckable(True)
+            ta.setChecked(self.theme == key)
+            tgroup.addAction(ta)
+            ta.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            theme_acts.append((key, ta))
         act_clock = menu.addAction("🕒 Saat ve Tarih Şeridi")
         act_clock.setCheckable(True)
         act_clock.setChecked(self.show_clock)
@@ -5148,20 +5274,29 @@ class HudWindow(QWidget):
         act_telem.setChecked(self.show_telem)
         act_telem.triggered.connect(lambda checked=False: self.set_show_telem(checked))
         sub = self._submenu(menu, "🎨 Tema Rengi / Renk Çarkı…")
+        act_default = sub.addAction("")
+        act_default.setCheckable(True)
+        act_default.triggered.connect(lambda _=False: self.set_accent_color(theme_default_accent(self.theme)))
+        sub.addSeparator()
         preset_acts = []
         for hx, label in presets:
-            act = sub.addAction(label)
+            act = sub.addAction(label.replace(" (Varsayılan)", ""))
             act.setCheckable(True)
-            act.setChecked(self.theme == "klasik" and self.accent_hex.lower() == hx.lower())
             act.triggered.connect(lambda _=False, v=hx: self.set_accent_color(v))
             preset_acts.append((hx, act))
 
         def sync_colors():
-            act_edna.setChecked(self.theme == "edna")
+            for key, ta in theme_acts:
+                ta.setChecked(self.theme == key)
             act_clock.setChecked(self.show_clock)
             act_telem.setChecked(self.show_telem)
+            cur = self.accent_hex.lower()
+            d = theme_default_accent(self.theme)
+            act_default.setText(f"↺ {THEME_INFO[self.theme][0]} varsayılan rengi ({d})")
+            act_default.setChecked(cur == d.lower())
             for hx, a in preset_acts:
-                a.setChecked(self.theme == "klasik" and self.accent_hex.lower() == hx.lower())
+                a.setChecked(cur == hx.lower())
+        sync_colors()
         self._menu_sync.append(sync_colors)
         sub.addSeparator()
         act_wheel = sub.addAction("🌈 Özel Renk Çarkı Aç…")
@@ -5206,7 +5341,20 @@ class HudWindow(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._apply_backdrop()
         self._enforce_win_topmost()
+
+    def _apply_backdrop(self):
+        """Mica temasında HUD'un arkasına gerçek Windows 11 Acrylic camı (destek varsa)."""
+        want = self.theme == "mica"
+        if not want and not getattr(self, "_backdrop_on", False):
+            return
+        if want and not self.isVisible():
+            return
+        # Her zaman üstte duran HUD için Acrylic (3): arkasındaki pencereyi buzlu cam gibi gösterir
+        ok = apply_win11_backdrop(self, want, kind=3)
+        self._backdrop_on = bool(want and ok)
+        self.update()
 
     def move_to_left_hdmi_monitor(self):
         screens = QGuiApplication.screens()
@@ -5670,7 +5818,7 @@ class HudWindow(QWidget):
         # alt çizgi: Edna'da soğuktan sıcağa (camgöbeği -> kehribar -> mor) gradyan
         line = QLinearGradient(0, 0, W, 0)
         if edna:
-            line.setColorAt(0.0, QColor(16, 166, 212))
+            line.setColorAt(0.0, accent)
             line.setColorAt(0.55, QColor(253, 188, 75))
             line.setColorAt(1.0, QColor(190, 80, 140))
         else:
@@ -5895,6 +6043,8 @@ class HudWindow(QWidget):
         W, H = self.base_w, self.base_h
         hh = self.header_h
         edna = self.theme == "edna"
+        mica = self.theme == "mica"
+        warm = edna or mica   # doluluk / sıcaklık uyarı renkleri
         # Arka plan ve çerçeve çizgileri self.opacity ile şeffaflaşır; tüm yazılar, sayılar ve aktif grafikler %100 opak kalır.
         # Windows'ta alpha=0 olan pikseller DWM tarafından arkadaki pencereye geçer (scroll/tık çalışmaz);
         # en az 1/255 (~%0.4, gözle görünmez) tutulur ki %0 şeffaflıkta bile fare tekerleği ve sürükleme yakalansın.
@@ -5914,11 +6064,24 @@ class HudWindow(QWidget):
         if edna:   # KDE "Edna" renk şeması
             bg_dark = QColor(38, 50, 56, bg_alpha)
             bg_cell = QColor(44, 58, 65, bg_alpha)
-            green = QColor(16, 166, 212)
+            green = QColor(self.accent_hex)
+            if not green.isValid():
+                green = QColor(EDNA_ACCENT)
             green_dim = QColor(33, 52, 61, track_alpha)
             grid_col = QColor(62, 80, 89, line_alpha)
             border_outer = QColor(84, 110, 122, line_alpha)
             white = QColor(237, 240, 242, 255)
+        if mica:   # Windows 11 Fluent 2 koyu (Mica) — sistem camı varsa yarı saydam zemin
+            glass = getattr(self, "_backdrop_on", False)
+            bg_dark = QColor(29, 33, 41, max(1, int(round(bg_alpha * (0.78 if glass else 0.97)))))
+            bg_cell = QColor(40, 46, 57, max(1, int(bg_alpha * 0.55)))
+            green = QColor(self.accent_hex)
+            if not green.isValid():
+                green = QColor(MICA_ACCENT)
+            green_dim = QColor(48, 58, 70, track_alpha)
+            grid_col = QColor(255, 255, 255, int(round(22 * self.opacity)))
+            border_outer = QColor(255, 255, 255, int(round(40 * self.opacity)))
+            white = QColor(245, 247, 250, 255)
 
         # Önce pencere yüzeyini temizle (WA_TranslucentBackground açıkken eski kare izi kalmasın)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
@@ -5927,11 +6090,21 @@ class HudWindow(QWidget):
             zemin.setColorAt(0.0, QColor(42, 55, 62, bg_alpha))
             zemin.setColorAt(1.0, QColor(31, 42, 48, bg_alpha))
             p.fillRect(QRectF(0, 0, W, H), QBrush(zemin))
+        elif mica:
+            p.fillRect(0, 0, W, H, QColor(0, 0, 0, 0 if getattr(self, "_backdrop_on", False) else 1))
+            p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(bg_dark)
+            p.drawRoundedRect(QRectF(0, 0, W, H), 8, 8)
         else:
             p.fillRect(0, 0, W, H, bg_dark)
         p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
 
-        if line_alpha > 0:
+        if line_alpha > 0 and mica:
+            p.setPen(QPen(border_outer, 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(0.5, 0.5, W - 1, H - 1), 8, 8)
+        elif line_alpha > 0:
             p.setPen(QPen(border_outer, 2))
             p.drawRect(1, 1, W - 2, H - 2)
 
@@ -6045,7 +6218,7 @@ class HudWindow(QWidget):
 
         # 3) GPU Temp (+ Hot Spot sağa hizalı)
         self._draw_thermometer_icon(p, rx + 14, 176, 13, green)
-        p.setPen(temp_color(t.gpu_temp, white, edna))
+        p.setPen(temp_color(t.gpu_temp, white, warm))
         p.drawText(QRectF(rx + 36, 160, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— °C" if t.gpu_temp is None else f"{t.gpu_temp} °C")
         if t.gpu_hotspot is not None:
             p.setFont(self._font(10))
@@ -6126,7 +6299,7 @@ class HudWindow(QWidget):
         p.setBrush(green_dim)
         p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 4, 4)
         fill_w = max(6.0, bar_w * (min(100, t.vram_pct) / 100.0))
-        p.setBrush(tier_color(t.vram_pct, green, edna))
+        p.setBrush(tier_color(t.vram_pct, green, warm))
         p.drawRoundedRect(QRectF(bar_x, bar_y, fill_w, bar_h), 4, 4)
 
         f_vram_pct = self._font(19)
@@ -6162,7 +6335,7 @@ class HudWindow(QWidget):
 
             c_ld = t.core_loads[i] if i < len(t.core_loads) else t.cpu_load
             bh = max(6.0, bars_h * (max(5, min(100, c_ld)) / 100.0))
-            p.setBrush(tier_color(c_ld, green, edna))
+            p.setBrush(tier_color(c_ld, green, warm))
             p.drawRoundedRect(QRectF(bx, bars_top + bars_h - bh, bar_thick, bh), 2, 2)
 
         # Sub-divider between CPU core bars and RAM
@@ -6189,7 +6362,7 @@ class HudWindow(QWidget):
         p.setBrush(green_dim)
         p.drawRoundedRect(QRectF(rbar_x, rbar_y, rbar_w, rbar_h), 4, 4)
         rfill_w = max(6.0, rbar_w * (min(100, t.ram_pct) / 100.0))
-        p.setBrush(tier_color(t.ram_pct, green, edna))
+        p.setBrush(tier_color(t.ram_pct, green, warm))
         p.drawRoundedRect(QRectF(rbar_x, rbar_y, rfill_w, rbar_h), 4, 4)
 
         # RAM %
@@ -6222,7 +6395,7 @@ class HudWindow(QWidget):
 
         # 3) CPU Temp
         self._draw_thermometer_icon(p, rx + 14, y_r3 + 140, 13, green)
-        p.setPen(temp_color(t.cpu_temp, white, edna))
+        p.setPen(temp_color(t.cpu_temp, white, warm))
         p.drawText(QRectF(rx + 36, y_r3 + 124, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— °C" if t.cpu_temp is None else f"{t.cpu_temp} °C")
 
         # 4) CPU GHz
