@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.4.8"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.0"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -5116,6 +5116,7 @@ class HudWindow(QWidget):
         self.sync = None
         self.tray = None
         self.history_win = None
+        self.full_dash = None
         self.summary = None          # oyun bitince gösterilen özet
         self.summary_until = 0.0
         self.dots_hover = False
@@ -5221,6 +5222,32 @@ class HudWindow(QWidget):
     def _sync_history_theme(self):
         if self.history_win is not None:
             self.history_win.apply_theme(self.theme, self.accent_hex)
+        if self._dash_visible():
+            self.full_dash.apply_theme()
+
+    def _dash_visible(self):
+        return self.full_dash is not None and self.full_dash.isVisible()
+
+    def toggle_full_dash(self, on=None):
+        """Sol monitörde tam ekran panoyu aç/kapat. Açıkken küçük HUD gizlenir, kapanınca geri gelir."""
+        if on is None:
+            on = not self._dash_visible()
+        if on:
+            if self.full_dash is None:
+                self.full_dash = FullscreenDash(self)
+            self._hud_was_visible = self.isVisible()
+            self.full_dash.open_on_left()
+            if self._hud_was_visible:
+                self.hide()
+        else:
+            if self.full_dash is not None:
+                self._closing_dash = True
+                try:
+                    self.full_dash.hide()
+                finally:
+                    self._closing_dash = False
+            if getattr(self, "_hud_was_visible", True):
+                self.show()
 
     def _theme_accent(self, theme):
         """Temanın en son seçilen rengi (her tema kendi rengini hatırlar), yoksa varsayılanı."""
@@ -5485,8 +5512,14 @@ class HudWindow(QWidget):
             self._enforce_win_topmost()
         t = self.telemetry
         if t.gpu.nv is not None:
-            t.gpu.nv.wanted = self.isVisible() or t.capturing()
+            t.gpu.nv.wanted = self.isVisible() or t.capturing() or self._dash_visible()
         t.update()
+        # Tam ekran pano geçmişi her zaman toplanır (birkaç deque), açıldığında son 5 dakika hazır olsun
+        if self.full_dash is None:
+            self.full_dash = FullscreenDash(self)
+        self.full_dash.sample(t)
+        if self.full_dash.isVisible():
+            self.full_dash.update()
         if t.capture is not None:
             err = t.capture.take_error()
             if err:
@@ -5669,6 +5702,9 @@ class HudWindow(QWidget):
             act_upd.triggered.connect(lambda: apply_app_update(self))
             menu.addAction(act_upd)
             menu.addSeparator()
+        act_full = QAction("🖥️ Tam Ekran Panoyu Kapat" if self._dash_visible() else "🖥️ Tam Ekran Pano (Sol Monitör)", self)
+        act_full.triggered.connect(lambda: self.toggle_full_dash())
+        menu.addAction(act_full)
         act_hist = QAction("📊 Oyun Geçmişi…", self)
         act_hist.triggered.connect(lambda: self.open_history())
         menu.addAction(act_hist)
@@ -6544,6 +6580,469 @@ class HudWindow(QWidget):
                 p.drawText(QRectF(8, y_footer + 48, W - 16, 28), Qt.AlignmentFlag.AlignCenter, sub_footer)
 
         p.end()
+
+
+# =============================================================================
+# TAM EKRAN PANO (sol monitör) — HUD verisinin büyük ekran görünümü
+# =============================================================================
+class FullscreenDash(QWidget):
+    """Sol monitörü kaplayan tam ekran izleme panosu. Veriyi HUD'un telemetrisinden alır,
+    son 5 dakikayı kendi geçmişinde tutar; aktif tema ve vurgu rengiyle çizilir.
+    Esc / F11 / çift tık: kapat · sağ tık: HUD menüsü."""
+
+    BASE_W, BASE_H = 1920.0, 1080.0
+    HIST_SEC = 300          # grafik penceresi (sn)
+    FPS_SEC = 120           # FPS grafiği penceresi (sn)
+
+    def __init__(self, hud):
+        super().__init__(None)
+        self.hud = hud
+        self.setWindowTitle("Raven Watch — Tam Ekran Pano")
+        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(False)
+        self._glass = False
+        self._font_cache = {}
+        n = int(self.HIST_SEC * 2) + 4    # 500 ms örnekleme
+        self.h_gpu_load = deque(maxlen=n)
+        self.h_cpu_load = deque(maxlen=n)
+        self.h_gpu_temp = deque(maxlen=n)
+        self.h_cpu_temp = deque(maxlen=n)
+        self.h_net_down = deque(maxlen=n)
+        self.h_net_up = deque(maxlen=n)
+        self.h_fps = deque(maxlen=int(self.FPS_SEC * 2) + 4)
+        self._game_cache = ("", "", 0.0, 0.0)
+
+    # --- yaşam döngüsü ---------------------------------------------------------
+    def target_screen(self):
+        screens = QGuiApplication.screens()
+        if not screens:
+            return None
+        return min(screens, key=lambda s: s.geometry().x())   # en soldaki monitör
+
+    def open_on_left(self):
+        scr = self.target_screen()
+        if scr is not None:
+            self.setGeometry(scr.geometry())
+            if self.windowHandle() is not None:
+                self.windowHandle().setScreen(scr)
+        self.showFullScreen()
+        self.raise_()
+        self.activateWindow()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self._glass = bool(self.hud.theme == "mica" and apply_win11_backdrop(self, True, kind=3))
+
+    def apply_theme(self):
+        if self.isVisible():
+            self._glass = bool(self.hud.theme == "mica" and apply_win11_backdrop(self, self.hud.theme == "mica", kind=3))
+        self.update()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F11):
+            self.hud.toggle_full_dash(False)
+            return
+        super().keyPressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        self.hud.toggle_full_dash(False)
+
+    def contextMenuEvent(self, e):
+        self.hud._build_context_menu().exec(e.globalPos())
+
+    def closeEvent(self, e):
+        if getattr(self.hud, "full_dash", None) is self and not getattr(self.hud, "_closing_dash", False):
+            self.hud.toggle_full_dash(False)
+        super().closeEvent(e)
+
+    # --- veri ------------------------------------------------------------------
+    def sample(self, t):
+        self.h_gpu_load.append(float(t.gpu_load or 0))
+        self.h_cpu_load.append(float(t.cpu_load or 0))
+        self.h_gpu_temp.append(float(t.gpu_temp) if t.gpu_temp else None)
+        self.h_cpu_temp.append(float(t.cpu_temp) if t.cpu_temp else None)
+        self.h_net_down.append(float(t.net_down_mbps or 0.0))
+        self.h_net_up.append(float(t.net_up_mbps or 0.0))
+        self.h_fps.append(float(t.fps) if t.fps is not None else None)
+
+    def _game_times(self, t):
+        """(oturum sn, bu oyunda toplam sn) — HUD alt bilgisiyle aynı hesap."""
+        sess = max(0.0, time.time() - t.session.start_ts) if t.session else 0.0
+        if sess <= 0 and t.session:
+            sess = t.session.duration()
+        past = 0.0
+        store = self.hud.store
+        if store is not None and t.game_name:
+            cur_log = getattr(t.session, "log_file", "") or ""
+            cg, cl, csec, cts = self._game_cache
+            if cg != t.game_name or cl != cur_log or time.time() - cts > 60.0:
+                try:
+                    csec = store.game_past_seconds(t.game_name, store.machine_id, exclude_log=cur_log)
+                except Exception:
+                    csec = 0.0
+                self._game_cache = (t.game_name, cur_log, csec, time.time())
+            past = csec
+        return sess, past + sess
+
+    # --- çizim yardımcıları ----------------------------------------------------------
+    def _font(self, size, weight=QFont.Weight.Black):
+        k = (size, weight)
+        f = self._font_cache.get(k)
+        if f is None:
+            f = make_font(size, weight)
+            self._font_cache[k] = f
+        return f
+
+    def _text(self, p, rect, txt, size, color, align=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+              weight=QFont.Weight.Black):
+        p.setFont(self._font(size, weight))
+        p.setPen(color)
+        p.drawText(rect, align, txt)
+
+    def _card(self, p, r, title=None, sub=None):
+        p.setPen(QPen(self.c_border, 1.2))
+        p.setBrush(self.c_card)
+        p.drawRoundedRect(r, 14, 14)
+        if title:
+            self._text(p, QRectF(r.x() + 24, r.y() + 14, r.width() - 48, 30), title, 13, self.c_accent)
+        if sub:
+            self._text(p, QRectF(r.x() + 24, r.y() + 14, r.width() - 48, 30), sub, 13, self.c_dim,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.DemiBold)
+
+    def _ring(self, p, cx, cy, r, pct, color, label, value_txt):
+        width = r * 0.16
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(self.c_track, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        rect = QRectF(cx - r, cy - r, 2 * r, 2 * r)
+        p.drawArc(rect, 225 * 16, -270 * 16)
+        pct = max(0.0, min(100.0, float(pct or 0)))
+        if pct > 0.5:
+            p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawArc(rect, 225 * 16, int(-270 * 16 * pct / 100.0))
+        self._text(p, QRectF(cx - r, cy - r * 0.42, 2 * r, r * 0.7), value_txt, int(r * 0.30), self.c_text,
+                   Qt.AlignmentFlag.AlignCenter)
+        self._text(p, QRectF(cx - r, cy + r * 0.26, 2 * r, r * 0.32), label, int(r * 0.11), self.c_dim,
+                   Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
+
+    def _bar(self, p, r, pct, color):
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(self.c_track)
+        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
+        pct = max(0.0, min(100.0, float(pct or 0)))
+        if pct > 0:
+            w = max(r.height(), r.width() * pct / 100.0)
+            p.setBrush(color)
+            p.drawRoundedRect(QRectF(r.x(), r.y(), w, r.height()), r.height() / 2, r.height() / 2)
+
+    def _row(self, p, x, y, w, label, value, vcolor=None):
+        self._text(p, QRectF(x, y, w, 34), label, 13, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(x, y, w, 34), value, 17, vcolor or self.c_text,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+    def _series(self, p, r, values, vmin, vmax, color, fill=True, width=2.2):
+        pts = [(i, v) for i, v in enumerate(values) if v is not None]
+        n = len(values)
+        if len(pts) < 2 or n < 2:
+            return
+        span = max(1e-6, vmax - vmin)
+
+        def xy(i, v):
+            return QPointF(r.x() + r.width() * i / (n - 1),
+                           r.bottom() - r.height() * (max(vmin, min(vmax, v)) - vmin) / span)
+        path = QPainterPath()
+        path.moveTo(xy(*pts[0]))
+        for i, v in pts[1:]:
+            path.lineTo(xy(i, v))
+        if fill:
+            area = QPainterPath(path)
+            area.lineTo(QPointF(xy(*pts[-1]).x(), r.bottom()))
+            area.lineTo(QPointF(xy(*pts[0]).x(), r.bottom()))
+            area.closeSubpath()
+            g = QLinearGradient(0, r.y(), 0, r.bottom())
+            c1 = QColor(color); c1.setAlpha(90)
+            c2 = QColor(color); c2.setAlpha(0)
+            g.setColorAt(0.0, c1)
+            g.setColorAt(1.0, c2)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(g))
+            p.drawPath(area)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.drawPath(path)
+
+    def _grid(self, p, r, steps, labels=None):
+        p.setPen(QPen(self.c_grid, 1, Qt.PenStyle.DashLine))
+        for k in range(steps + 1):
+            y = r.y() + r.height() * k / steps
+            p.drawLine(QPointF(r.x(), y), QPointF(r.right(), y))
+            if labels:
+                self._text(p, QRectF(r.right() + 6, y - 10, 44, 20), labels[k], 10, self.c_dim,
+                           weight=QFont.Weight.DemiBold)
+
+    @staticmethod
+    def _padded(values, n):
+        vals = list(values)
+        return [None] * max(0, n - len(vals)) + vals[-n:]
+
+    def _legend(self, p, x, y, items):
+        p.setFont(self._font(11, QFont.Weight.Bold))
+        for name, col in items:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(col)
+            p.drawRoundedRect(QRectF(x, y + 7, 14, 6), 3, 3)
+            p.setPen(self.c_dim)
+            p.drawText(QRectF(x + 20, y, 200, 20), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, name)
+            x += 28 + p.fontMetrics().horizontalAdvance(name)
+
+    # --- ana çizim -------------------------------------------------------------------
+    def paintEvent(self, _ev):
+        hud = self.hud
+        t = hud.telemetry
+        theme = hud.theme
+        pal = theme_palette(theme, hud.accent_hex)
+        acc = QColor(hud.accent_hex)
+        if not acc.isValid():
+            acc = QColor(pal["accent"])
+        # CPU / ikinci seri rengi: vurgunun karşıt tonu; kırmızı-turuncu bölgeye düşerse (uyarı gibi
+        # görünmesin) mora kaydırılır. Beyaz/gri vurguda camgöbeği.
+        h, s, v, _a = acc.getHsv()
+        h2 = (h + 180) % 360 if h >= 0 else 190
+        if h2 >= 330 or h2 < 45:
+            h2 = 268
+        sec = QColor.fromHsv(h2, max(120, min(200, s)), max(215, v))
+        if acc.saturation() < 30:
+            sec = QColor(96, 205, 255)
+        self.c_accent, self.c_sec = acc, sec
+        self.c_text = QColor(pal["text"])
+        self.c_dim = QColor(pal["text_dim"])
+        glass = self._glass and theme == "mica"
+        card = QColor(pal["surface"]); card.setAlpha(170 if glass else 235)
+        self.c_card = card
+        self.c_border = QColor(255, 255, 255, 26) if theme == "mica" else QColor(pal["border_strong"])
+        self.c_track = QColor(255, 255, 255, 22) if theme == "mica" else QColor(pal["surface_hi"])
+        self.c_grid = QColor(255, 255, 255, 18)
+        warm = theme in ("edna", "mica")
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        W, H = self.width(), self.height()
+
+        # zemin
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        if glass:
+            p.fillRect(0, 0, W, H, QColor(20, 23, 30, 120))
+        else:
+            bg = QColor(pal["bg"])
+            g = QLinearGradient(0, 0, 0, H)
+            g.setColorAt(0.0, bg.lighter(112))
+            g.setColorAt(1.0, bg.darker(125))
+            p.fillRect(0, 0, W, H, QBrush(g))
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        glow = QRadialGradient(QPointF(W * 0.15, H * 0.05), W * 0.6)
+        gc = QColor(acc); gc.setAlpha(38)
+        glow.setColorAt(0.0, gc)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.fillRect(0, 0, W, H, QBrush(glow))
+
+        # 1920x1080 mantıksal tuval, ortalanmış ölçek
+        sc = min(W / self.BASE_W, H / self.BASE_H)
+        p.translate((W - self.BASE_W * sc) / 2, (H - self.BASE_H * sc) / 2)
+        p.scale(sc, sc)
+
+        white = self.c_text
+        self._draw_header(p, t)
+
+        # ---------------- FPS kartı ----------------
+        r = QRectF(28, 144, 780, 520)
+        game = t.game_name or ""
+        self._card(p, r, "FPS", game.upper()[:40] if game else "OYUN BEKLENİYOR")
+        fps_txt = f"{t.fps}" if t.fps is not None else "—"
+        self._text(p, QRectF(r.x() + 20, r.y() + 44, 360, 170), fps_txt, 96, acc if t.fps is not None else self.c_dim,
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        cx = r.x() + 400
+        stats = [("1% LOW", _num(t.fps_low)), ("ORTALAMA", _num(t.fps_avg)),
+                 ("FRAMETIME", _num(t.frametime_ms, 1, " ms")), ("TAKILMA", f"{t.stutters}")]
+        for k, (lab, val) in enumerate(stats):
+            yy = r.y() + 58 + k * 40
+            self._text(p, QRectF(cx, yy, 170, 34), lab, 13, self.c_dim, weight=QFont.Weight.Bold)
+            self._text(p, QRectF(cx + 170, yy, r.right() - cx - 194, 34), val, 20, white,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        ch = QRectF(r.x() + 24, r.y() + 250, r.width() - 96, 236)
+        fps_vals = self._padded(self.h_fps, self.h_fps.maxlen)
+        fmax = max([v for v in fps_vals if v is not None] or [60.0])
+        top = max(60.0, math.ceil(fmax / 30.0) * 30.0)
+        self._grid(p, ch, 4, [f"{int(top - top * k / 4)}" for k in range(5)])
+        if any(v is not None for v in fps_vals):
+            self._series(p, ch, fps_vals, 0, top, acc, True, 2.6)
+            if t.fps_avg:
+                ya = ch.bottom() - ch.height() * min(1.0, t.fps_avg / top)
+                p.setPen(QPen(sec, 1.4, Qt.PenStyle.DashLine))
+                p.drawLine(QPointF(ch.x(), ya), QPointF(ch.right(), ya))
+        else:
+            self._text(p, ch, "Bir oyun başlayınca canlı FPS grafiği burada akar", 15, self.c_dim,
+                       Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
+        self._text(p, QRectF(ch.x(), ch.bottom() + 4, 300, 22), f"Son {self.FPS_SEC // 60} dakika", 11, self.c_dim,
+                   weight=QFont.Weight.DemiBold)
+
+        # ---------------- GPU kartı ----------------
+        r = QRectF(828, 144, 524, 520)
+        self._card(p, r, "GPU", (t.gpu_name or "")[:34])
+        self._ring(p, r.x() + 140, r.y() + 190, 104, t.gpu_load, acc, "YÜK", f"{t.gpu_load or 0}%")
+        rx, rw = r.x() + 272, r.width() - 296
+        rows = [("Sıcaklık", f"{t.gpu_temp} °C" if t.gpu_temp else "—", temp_color(t.gpu_temp, white, warm)),
+                ("Hot Spot", f"{t.gpu_hotspot} °C" if t.gpu_hotspot else "—", temp_color(t.gpu_hotspot, white, warm)),
+                ("Bellek", f"{t.gpu_mem_temp} °C" if t.gpu_mem_temp else "—", None),
+                ("Güç", f"{t.gpu_watt} W", None),
+                ("Saat", f"{t.gpu_mhz} MHz", None),
+                ("Fan", f"{t.fan_rpm} RPM" if t.fan_rpm else "Durdu", None)]
+        for k, (lab, val, col) in enumerate(rows):
+            self._row(p, rx, r.y() + 62 + k * 44, rw, lab, val, col)
+        vy = r.y() + 360
+        self._text(p, QRectF(r.x() + 24, vy, 200, 30), "VRAM", 13, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 24, vy, r.width() - 48, 30),
+                   f"{t.vram_used_mb / 1024:.1f} / {t.vram_total_mb / 1024:.0f} GB  ·  {t.vram_pct}%", 15, white,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._bar(p, QRectF(r.x() + 24, vy + 40, r.width() - 48, 14), t.vram_pct, tier_color(t.vram_pct, acc, warm))
+        self._text(p, QRectF(r.x() + 24, vy + 72, 200, 30), "Bellek Saati", 13, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 24, vy + 72, r.width() - 48, 30), f"{t.gpu_mem_mhz} MHz", 15, white,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if t.fan_pct:
+            self._text(p, QRectF(r.x() + 24, vy + 108, 200, 30), "Fan Hızı", 13, self.c_dim, weight=QFont.Weight.Bold)
+            self._text(p, QRectF(r.x() + 24, vy + 108, r.width() - 48, 30), f"%{t.fan_pct}", 15, white,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        # ---------------- CPU kartı ----------------
+        r = QRectF(1372, 144, 520, 520)
+        self._card(p, r, "CPU", (t.cpu_name or "")[:34])
+        self._ring(p, r.x() + 140, r.y() + 190, 104, t.cpu_load, sec, "YÜK", f"{t.cpu_load or 0}%")
+        rx, rw = r.x() + 272, r.width() - 296
+        ghz = f"{t.cpu_ghz:.2f} GHz" if t.cpu_ghz else "—"
+        rows = [("Sıcaklık", f"{t.cpu_temp} °C" if t.cpu_temp else "—", temp_color(t.cpu_temp, white, warm)),
+                ("Güç", f"{t.cpu_watt} W" if t.cpu_watt else "—", None),
+                ("Saat", ghz, None),
+                ("Çekirdek", f"{len(t.core_loads)}", None)]
+        for k, (lab, val, col) in enumerate(rows):
+            self._row(p, rx, r.y() + 62 + k * 44, rw, lab, val, col)
+        cores = list(t.core_loads or [])
+        if cores:
+            area = QRectF(r.x() + 24, r.y() + 340, r.width() - 48, 150)
+            self._text(p, QRectF(area.x(), area.y() - 6, 300, 24), "Çekirdek yükleri", 13, self.c_dim,
+                       weight=QFont.Weight.Bold)
+            n = len(cores)
+            gap = 6 if n <= 16 else 3
+            bw = (area.width() - gap * (n - 1)) / n
+            by, bh = area.y() + 26, area.height() - 26
+            for k, ld in enumerate(cores):
+                bx = area.x() + k * (bw + gap)
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(self.c_track)
+                p.drawRoundedRect(QRectF(bx, by, bw, bh), min(5, bw / 2), min(5, bw / 2))
+                fh = bh * max(0.0, min(100.0, float(ld or 0))) / 100.0
+                if fh > 0.5:
+                    p.setBrush(tier_color(ld or 0, sec, warm))
+                    p.drawRoundedRect(QRectF(bx, by + bh - fh, bw, fh), min(5, bw / 2), min(5, bw / 2))
+
+        # ---------------- Geçmiş grafikleri ----------------
+        r = QRectF(28, 684, 1060, 320)
+        self._card(p, r, f"SON {self.HIST_SEC // 60} DAKİKA")
+        n = self.h_gpu_load.maxlen
+        c1 = QRectF(r.x() + 24, r.y() + 66, r.width() - 96, 92)
+        c2 = QRectF(r.x() + 24, r.y() + 206, r.width() - 96, 92)
+        self._text(p, QRectF(c1.x(), c1.y() - 24, 200, 20), "Yük %", 12, self.c_dim, weight=QFont.Weight.Bold)
+        self._legend(p, c1.x() + 90, c1.y() - 24, [("GPU", acc), ("CPU", sec)])
+        self._grid(p, c1, 2, ["100", "50", "0"])
+        self._series(p, c1, self._padded(self.h_gpu_load, n), 0, 100, acc)
+        self._series(p, c1, self._padded(self.h_cpu_load, n), 0, 100, sec, False)
+        temps = [v for v in list(self.h_gpu_temp) + list(self.h_cpu_temp) if v is not None]
+        tmax = max(60.0, math.ceil((max(temps) if temps else 60.0) / 10.0) * 10.0 + 10.0)
+        tmin = max(0.0, math.floor((min(temps) if temps else 30.0) / 10.0) * 10.0 - 10.0)
+        self._text(p, QRectF(c2.x(), c2.y() - 24, 200, 20), "Sıcaklık °C", 12, self.c_dim, weight=QFont.Weight.Bold)
+        self._legend(p, c2.x() + 130, c2.y() - 24, [("GPU", acc), ("CPU", sec)])
+        self._grid(p, c2, 2, [f"{int(tmax)}", f"{int((tmax + tmin) / 2)}", f"{int(tmin)}"])
+        self._series(p, c2, self._padded(self.h_gpu_temp, n), tmin, tmax, acc)
+        self._series(p, c2, self._padded(self.h_cpu_temp, n), tmin, tmax, sec, False)
+
+        # ---------------- RAM + güç kartı ----------------
+        r = QRectF(1108, 684, 380, 320)
+        self._card(p, r, "BELLEK", t.ram_speed_label or None)
+        self._ring(p, r.x() + 110, r.y() + 170, 78, t.ram_pct, tier_color(t.ram_pct, acc, warm), "RAM", f"{t.ram_pct}%")
+        self._text(p, QRectF(r.x() + 210, r.y() + 96, 150, 30), "Kullanılan", 12, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 210, r.y() + 122, 150, 34), f"{t.ram_used_gb:.1f} GB", 20, white)
+        self._text(p, QRectF(r.x() + 210, r.y() + 160, 150, 30), "Toplam", 12, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 210, r.y() + 186, 150, 34), f"{t.ram_total_gb:.1f} GB", 20, white)
+        p.setPen(QPen(self.c_grid, 1))
+        p.drawLine(QPointF(r.x() + 24, r.y() + 262), QPointF(r.right() - 24, r.y() + 262))
+        self._text(p, QRectF(r.x() + 24, r.y() + 268, 200, 40), "SİSTEM GÜCÜ", 13, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 24, r.y() + 268, r.width() - 48, 40), f"{t.psu_watt} W", 22, acc,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        # ---------------- Ağ / disk / ping ----------------
+        r = QRectF(1508, 684, 384, 320)
+        self._card(p, r, "AĞ VE DİSK")
+        self._row(p, r.x() + 24, r.y() + 56, r.width() - 48, "↓ İndirme", f"{t.net_down_mbps:.1f} Mb/s", acc)
+        self._row(p, r.x() + 24, r.y() + 92, r.width() - 48, "↑ Yükleme", f"{t.net_up_mbps:.1f} Mb/s", sec)
+        sp = QRectF(r.x() + 24, r.y() + 134, r.width() - 48, 56)
+        nn = self.h_net_down.maxlen
+        dn, up = self._padded(self.h_net_down, nn), self._padded(self.h_net_up, nn)
+        nmax = max([v for v in dn + up if v is not None] or [1.0])
+        self._series(p, sp, dn, 0, max(1.0, nmax * 1.15), acc, True, 1.8)
+        self._series(p, sp, up, 0, max(1.0, nmax * 1.15), sec, False, 1.6)
+        ping = f"{t.ping_ms:.0f} ms" if t.ping_ms is not None else "—"
+        if t.jitter_ms is not None and t.ping_ms is not None:
+            ping += f"  ±{t.jitter_ms:.0f}"
+        self._row(p, r.x() + 24, r.y() + 202, r.width() - 48, "Ping", ping)
+        self._row(p, r.x() + 24, r.y() + 238, r.width() - 48, "SSD", f"{t.disk_mbps:.0f} MB/s")
+        self._row(p, r.x() + 24, r.y() + 274, r.width() - 48, "Açık kalma", fmt_clock_timer(read_system_uptime()))
+
+        # alt bilgi
+        hint = "Esc · F11 · çift tık: kapat   ·   sağ tık: menü"
+        self._text(p, QRectF(28, 1020, 900, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
+        if hud.sync is not None:
+            try:
+                st = hud.sync.status_text()
+            except Exception:
+                st = ""
+            self._text(p, QRectF(940, 1020, 952, 40), st[:110], 11, self.c_dim,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.DemiBold)
+        p.end()
+
+    def _draw_header(self, p, t):
+        import datetime
+        now = datetime.datetime.now()
+        acc, white, dim = self.c_accent, self.c_text, self.c_dim
+        r = QRectF(28, 24, 1864, 100)
+        self._card(p, r)
+        # marka
+        self._text(p, QRectF(56, 34, 520, 50), "RAVEN WATCH", 30, acc)
+        pc = t.cfg.get("ad") or t.cfg.get("kimlik") or ""
+        self._text(p, QRectF(58, 78, 520, 30), f"{pc}  ·  v{APP_VERSION}", 13, dim, weight=QFont.Weight.Bold)
+        # saat
+        hm = now.strftime("%H:%M")
+        p.setFont(self._font(46))
+        adv = p.fontMetrics().horizontalAdvance(hm)
+        p.setFont(self._font(20))
+        adv_s = p.fontMetrics().horizontalAdvance(now.strftime(":%S"))
+        x0 = 960 - (adv + adv_s + 4) / 2
+        self._text(p, QRectF(x0, 26, adv + 10, 70), hm, 46, white)
+        self._text(p, QRectF(x0 + adv + 4, 44, adv_s + 10, 44), now.strftime(":%S"), 20, acc)
+        self._text(p, QRectF(560, 88, 800, 28), f"{TR_DAYS[now.weekday()]}  ·  {now.day} {TR_MONTHS[now.month - 1]} {now.year}",
+                   13, dim, Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
+        # oyun / oturum
+        right = QRectF(1300, 34, 564, 40)
+        if t.game_name:
+            sess, total = self._game_times(t)
+            state = "DURAKLATILDI" if t.fps is None else "OYNANIYOR"
+            self._text(p, right, t.game_name[:34], 22, white, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._text(p, QRectF(1300, 76, 564, 30),
+                       f"{state}  ·  Oturum {fmt_clock_timer(sess)}  ·  Toplam {fmt_duration(total)}", 13, acc,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        else:
+            self._text(p, right, "Oyun açık değil", 20, dim, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                       QFont.Weight.Bold)
+            self._text(p, QRectF(1300, 76, 564, 30), "Oyun başlayınca otomatik algılanır", 13, acc,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 
 _NOTIFY_TRAY = None
