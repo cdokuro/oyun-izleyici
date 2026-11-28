@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.5"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.6"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -92,7 +92,7 @@ if not IS_WIN and "QT_QPA_PLATFORM" not in os.environ:
 
 from PySide6.QtCore import Qt, QTimer, QRectF, QPointF, QRect, QPoint, QSettings
 from PySide6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QFont, QPainterPath, QPolygonF, QAction, QGuiApplication,
+    QPainter, QColor, QPen, QBrush, QFont, QPainterPath, QPolygonF, QAction, QGuiApplication, QTransform,
     QLinearGradient, QRadialGradient
 )
 from PySide6.QtWidgets import QApplication, QWidget, QMenu
@@ -5291,6 +5291,13 @@ class HudWindow(QWidget):
         if t.game_name:
             notify("Raven Watch — Oyun algılandı", f"{t.game_name}" + (f" · {t.fps} FPS" if t.fps is not None else ""))
             return
+        if not IS_WIN:
+            # Linux'ta oyun MangoHud kayıtlarından algılanır (kur.sh: MANGOHUD=1 + autostart_log=1)
+            notify("Raven Watch — Oyun bulunamadı",
+                   "Linux'ta oyun MangoHud kayıtlarından algılanır. Oyunu MangoHud açıkken başlatın "
+                   "(MANGOHUD=1; Steam başlatma seçeneği: mangohud %command%). Kurulumdan sonra bir kez "
+                   "oturumu kapatıp açmak gerekebilir.")
+            return
         msg = "Oyun bulunamadı. Oyun penceresine bir kez tıklayıp (ön plana alıp) tekrar deneyin."
         cap = t.capture
         if cap is not None and cap.status == "çalışıyor" and cap.frames_seen == getattr(cap, "frames_at_redetect", -1):
@@ -5806,6 +5813,11 @@ class HudWindow(QWidget):
         act_full = QAction("🖥️ Tam Ekran Panoyu Kapat" if self._dash_visible() else "🖥️ Tam Ekran Pano (Sol Monitör)", self)
         act_full.triggered.connect(lambda: self.toggle_full_dash())
         menu.addAction(act_full)
+        act_iso = QAction("🧊 Pano: 3/4 Görünüm", self)
+        act_iso.setCheckable(True)
+        act_iso.setChecked(bool(self.full_dash is not None and self.full_dash.iso))
+        act_iso.triggered.connect(lambda checked=False: self.full_dash.set_iso(checked) if self.full_dash else None)
+        menu.addAction(act_iso)
         act_redetect = QAction("🔄 Oyunu Yeniden Algıla", self)
         act_redetect.triggered.connect(self.redetect_game)
         menu.addAction(act_redetect)
@@ -6809,6 +6821,328 @@ def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=Tr
     p.restore()
 
 
+def draw_fan_rotor(p, cx, cy, r, angle, color, blades=9, direction=1.0):
+    """Ekran kartı fanıyla aynı pervane (yuva halkası, 9 kavisli kanat, göbek)."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    p.setPen(QPen(c_mid, 1.0))
+    p.setBrush(c_deep)
+    p.drawEllipse(QPointF(cx, cy), r + 0.9, r + 0.9)
+    p.setPen(QPen(green, 1.3))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawEllipse(QPointF(cx, cy), r, r)
+    p.setPen(QPen(green, 1.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_blade)
+    hub_r, tip_r = r * 0.27, r * 0.89
+    for b in range(blades):
+        a0 = math.radians(angle * direction + b * (360.0 / blades))
+        a_mid, a_tip, a_back = a0 + direction * 0.40, a0 + direction * 0.68, a0 + direction * 0.20
+        sx, sy = cx + math.cos(a0) * hub_r, cy + math.sin(a0) * hub_r
+        cx1, cy1 = cx + math.cos(a_mid) * (r * 0.63), cy + math.sin(a_mid) * (r * 0.63)
+        tx, ty = cx + math.cos(a_tip) * tip_r, cy + math.sin(a_tip) * tip_r
+        bx, by = cx + math.cos(a_back) * (hub_r * 1.12), cy + math.sin(a_back) * (hub_r * 1.12)
+        blade = QPainterPath(QPointF(sx, sy))
+        blade.quadTo(QPointF(cx1, cy1), QPointF(tx, ty))
+        blade.quadTo(QPointF(cx1 * 0.96 + cx * 0.04, cy1 * 0.96 + cy * 0.04), QPointF(bx, by))
+        blade.closeSubpath()
+        p.drawPath(blade)
+    p.setPen(QPen(green, 1.15))
+    p.setBrush(c_dark)
+    p.drawEllipse(QPointF(cx, cy), hub_r, hub_r)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawEllipse(QPointF(cx, cy), hub_r * 0.38, hub_r * 0.38)
+
+
+ISO_DX, ISO_DY = 0.55, 0.42                  # 3/4 görünüm: derinlik ekseni sağ-yukarı (eğiklik yok, ön kenar yatay)
+# Enermax Revolution D.F. X 1200W oranları: 150 (en) x 86 (yükseklik) x 140 (derinlik) mm
+PSU_W, PSU_H, PSU_D = 60.0, 34.4, 50.0
+PSU_DX, PSU_DY = ISO_DX, ISO_DY
+
+
+def psu_icon_size():
+    return PSU_W + PSU_D * PSU_DX, PSU_H + PSU_D * PSU_DY
+
+
+def draw_ground(p, x0, x1, y, color, shadow_w=0.0):
+    """Ürünün oturduğu zemin çizgisi + altında yumuşak gölge (ekran koordinatı)."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    if shadow_w > 0:
+        sh = QRadialGradient(QPointF((x0 + x1) / 2, y), shadow_w / 2)
+        sh.setColorAt(0.0, QColor(0, 0, 0, 120))
+        sh.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(sh))
+        p.drawEllipse(QPointF((x0 + x1) / 2, y), shadow_w / 2, shadow_w * 0.06)
+    g = QLinearGradient(x0, 0, x1, 0)
+    c0 = QColor(c_mid)
+    c0.setAlpha(0)
+    g.setColorAt(0.0, c0)
+    g.setColorAt(0.15, c_mid)
+    g.setColorAt(0.85, c_mid)
+    g.setColorAt(1.0, c0)
+    p.setPen(QPen(QBrush(g), 1.2))
+    p.drawLine(QPointF(x0, y), QPointF(x1, y))
+
+
+def extrude_paths(p, paths, depth, color, step=0.5):
+    """Düz bir ikonun silüetini derinlik ekseni boyunca katman katman uzatır (ön yüz sonra çizilir):
+    gövde en koyu dolgu, en arka katman vurgu konturlu — ekran kartı çizim diliyle."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    n = max(1, int(depth / step))
+    for i in range(n, 0, -1):
+        d = i * step
+        p.save()
+        p.translate(d * ISO_DX, -d * ISO_DY)
+        if i == n:
+            p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c_deep)
+        for path in paths:
+            p.drawPath(path)
+        p.restore()
+
+
+def draw_psu_icon(p, x, y, k, color, phase, fan_angle=0.0, watt=0):
+    """Güç kaynağı — Enermax Revolution D.F. X 1200W tarzı, 3/4 görünüm (x, y sol üst; k ölçek).
+    Üstte sade tel ızgara arkasında 120 mm fan ve ortada ENERMAX rozeti; sağ yanda RGB'li
+    REVOLUTION D.F.X yazısı; arka panelde petek havalandırma, priz ve anahtar. Ön alt kenar yatay."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    W, H, D = PSU_W, PSU_H, PSU_D
+    dx, dy = D * PSU_DX, D * PSU_DY
+    oy = dy
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    top = QPolygonF([QPointF(0, oy), QPointF(W, oy), QPointF(W + dx, 0), QPointF(dx, 0)])
+    side = QPolygonF([QPointF(W, oy), QPointF(W + dx, 0), QPointF(W + dx, H), QPointF(W, oy + H)])
+    front = QRectF(0, oy, W, H)
+    outline = QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    # --- sağ yan: REVOLUTION D.F.X + arkasında akan RGB ---
+    p.setPen(outline)
+    p.setBrush(c_deep)
+    p.drawPolygon(side)
+    p.save()
+    p.setTransform(QTransform(PSU_DX, -PSU_DY, 0.0, 1.0, W, oy), True)   # (derinlik, yükseklik) düzlemi
+    band = QRectF(4.0, H * 0.30, D - 8.0, H * 0.40)
+    hl = (phase * 0.3) % 1.0
+    g = QLinearGradient(band.left(), 0, band.right(), 0)
+    base = QColor(green)
+    base.setAlpha(60)
+    g.setColorAt(0.0, base)
+    g.setColorAt(max(0.0, hl - 0.2), base)
+    g.setColorAt(hl, QColor(green.red(), green.green(), green.blue(), 170))
+    g.setColorAt(min(1.0, hl + 0.2), base)
+    g.setColorAt(1.0, base)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(g))
+    p.drawRoundedRect(band, 2.0, 2.0)
+    f = make_font(1)
+    f.setPointSizeF(4.0)
+    p.setFont(f)
+    p.setPen(green)
+    p.drawText(QRectF(band.x(), band.y() + 0.5, band.width(), band.height() * 0.55), Qt.AlignmentFlag.AlignCenter, "REVOLUTION")
+    p.drawText(QRectF(band.x(), band.y() + band.height() * 0.45, band.width(), band.height() * 0.55),
+               Qt.AlignmentFlag.AlignCenter, "D.F.X")
+    f2 = make_font(1, QFont.Weight.Bold)
+    f2.setPointSizeF(3.4)
+    p.setFont(f2)
+    p.setPen(c_mid)
+    p.drawText(QRectF(5.0, band.bottom() + 1.5, D - 10.0, 5.0), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+               "1200W")
+    p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(5.0, H * 0.2), QPointF(D - 5.0, H * 0.2))
+    p.restore()
+    # --- üst: 120 mm fan + sade tel ızgara + ENERMAX rozeti ---
+    p.setPen(outline)
+    p.setBrush(c_dark)
+    p.drawPolygon(top)
+    p.save()
+    p.setTransform(QTransform(1.0, 0.0, PSU_DX, -PSU_DY, 0.0, oy), True)   # (genişlik, derinlik) düzlemi
+    fcx, fcy = W * 0.5, D * 0.5
+    fr = min(W, D) * 0.42
+    draw_fan_rotor(p, fcx, fcy, fr, fan_angle, color)
+    p.setPen(QPen(c_mid, 0.9))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    for rr in (0.34, 0.56, 0.78, 0.98):
+        p.drawEllipse(QPointF(fcx, fcy), fr * rr, fr * rr)
+    for a in (0, 90, 180, 270):
+        ra = math.radians(a)
+        p.drawLine(QPointF(fcx + math.cos(ra) * fr * 0.34, fcy + math.sin(ra) * fr * 0.34),
+                   QPointF(fcx + math.cos(ra) * fr, fcy + math.sin(ra) * fr))
+    p.setPen(QPen(green, 1.3))
+    p.setBrush(c_dark)
+    p.drawEllipse(QPointF(fcx, fcy), fr * 0.30, fr * 0.30)
+    f3 = make_font(1)
+    f3.setPointSizeF(2.6)
+    p.setFont(f3)
+    p.setPen(green)
+    p.drawText(QRectF(fcx - fr * 0.3, fcy - 2.2, fr * 0.6, 4.4), Qt.AlignmentFlag.AlignCenter, "ENERMAX")
+    p.restore()
+    # --- arka panel (ön yüz): petek havalandırma, priz, anahtar ---
+    p.setPen(outline)
+    p.setBrush(c_dark)
+    p.drawRect(front)
+    p.setPen(QPen(c_mid, 0.9))
+    p.setBrush(c_deep)
+    hr = 1.55
+    for row in range(6):
+        for col in range(10):
+            cxh = 4.5 + col * 3.6 + (1.8 if row % 2 else 0.0)
+            cyh = oy + 5.0 + row * 3.1
+            if cxh > 37.0 or cyh > oy + H - 3.0:
+                continue
+            p.drawPolygon(QPolygonF([QPointF(cxh + hr * math.cos(math.radians(60 * i + 30)),
+                                             cyh + hr * math.sin(math.radians(60 * i + 30))) for i in range(6)]))
+    sweep = (phase * (0.25 + min(1.0, (watt or 0) / 800.0) * 0.6)) % 1.0
+    hlc = QColor(green)
+    hlc.setAlpha(70)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(hlc)
+    p.drawRoundedRect(QRectF(3.0 + sweep * 31.0, oy + 3.0, 4.0, H - 6.0), 1.5, 1.5)
+    p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_deep)
+    p.drawPolygon(QPolygonF([QPointF(42.0, oy + 7.0), QPointF(54.0, oy + 7.0), QPointF(56.0, oy + 9.5),
+                             QPointF(56.0, oy + 16.0), QPointF(40.0, oy + 16.0), QPointF(40.0, oy + 9.5)]))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    for px in (44.5, 48.0, 51.5):
+        p.drawRoundedRect(QRectF(px - 0.6, oy + 10.0, 1.2, 3.2), 0.4, 0.4)
+    p.setPen(QPen(green, 1.3))
+    p.setBrush(c_blade)
+    p.drawRoundedRect(QRectF(43.5, oy + 20.5, 9.0, 5.5), 1.0, 1.0)
+    p.setPen(QPen(green, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(46.0, oy + 23.25), QPointF(47.6, oy + 23.25))
+    p.drawEllipse(QPointF(50.0, oy + 23.25), 0.9, 0.9)
+    icon_claw(p, W * 0.5, oy + H + 0.2, False, green)
+    p.restore()
+
+
+def gpu_shroud_path(x, y, w, h):
+    """Ekran kartı ikonunun kasa silüeti (HudWindow._draw_gpu_3fan_icon ile aynı geometri)."""
+    fan_r = min(h * 0.38, (w - 10) / 6.05)
+    c0, c1, c2 = x + w * 0.185, x + w * 0.50, x + w * 0.815
+    cy = y + h * 0.50
+    v01, v12 = (c0 + c1) * 0.5, (c1 + c2) * 0.5
+    top_peak, top_valley = y + 1.2, y + 5.0
+    bot_peak, bot_valley = y + h - 1.2, y + h - 5.0
+    ch = 6.5
+    sp = QPainterPath()
+    sp.moveTo(x + 1.0, cy - h * 0.22)
+    sp.lineTo(x + ch, top_peak + 1.2)
+    for c, v in ((c0, v01), (c1, v12), (c2, None)):
+        sp.lineTo(c - fan_r * 0.55, top_peak)
+        sp.lineTo(c + fan_r * 0.55, top_peak)
+        if v is not None:
+            sp.lineTo(v, top_valley)
+    sp.lineTo(x + w - ch, top_peak + 1.2)
+    sp.lineTo(x + w - 1.0, cy - h * 0.22)
+    sp.lineTo(x + w - 1.0, cy + h * 0.22)
+    sp.lineTo(x + w - ch, bot_peak - 1.2)
+    for c, v in ((c2, v12), (c1, v01), (c0, None)):
+        sp.lineTo(c + fan_r * 0.55, bot_peak)
+        sp.lineTo(c - fan_r * 0.55, bot_peak)
+        if v is not None:
+            sp.lineTo(v, bot_valley)
+    sp.lineTo(x + ch, bot_peak - 1.2)
+    sp.lineTo(x + 1.0, cy + h * 0.22)
+    sp.closeSubpath()
+    return sp
+
+
+GPU_ISO_T = 11.0      # ekran kartı kalınlığı (ikon birimi, ~2.5 slot)
+
+
+def gpu_iso_size():
+    return 88.0 + GPU_ISO_T * ISO_DX, 38.0 + GPU_ISO_T * ISO_DY
+
+
+def draw_gpu_iso_icon(p, x, y, k, color, fan_angle, draw_front):
+    """Ekran kartı 3/4: kenarı üstünde dik duran kart, kalınlığı arkaya doğru; ön yüz düz ikonla aynı."""
+    oy = GPU_ISO_T * ISO_DY
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    p.translate(0, oy)
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    shroud = gpu_shroud_path(0, 0, 88, 38)
+    extrude_paths(p, [shroud], GPU_ISO_T, color)
+    # arka plaka kenarı + PCIe parmakları (altta, derinlik boyunca)
+    p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(87.0, 38.0 * 0.28), QPointF(87.0 + GPU_ISO_T * ISO_DX, 38.0 * 0.28 - GPU_ISO_T * ISO_DY))
+    draw_front(p, 0, 0, 88, 38, green, fan_angle)
+    p.restore()
+
+
+CPU_ISO_T = 4.2
+CPU_ISO_DX, CPU_ISO_DY = 0.40, 0.68   # yatık işlemci daha yukarıdan görünsün (basık durmasın)
+
+
+def cpu_iso_size():
+    return 44.0 + 44.0 * CPU_ISO_DX, 44.0 * CPU_ISO_DY + CPU_ISO_T
+
+
+def draw_cpu_iso_icon(p, x, y, k, color, phase, cpu_temp=None, model="", brand="AMD", series="RYZEN"):
+    """İşlemci 3/4: yere yatık duran AM5 işlemci (ön kenarı zemine paralel), alt kart kalınlığıyla."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    xf = QTransform(1.0, 0.0, -CPU_ISO_DX, CPU_ISO_DY, 44.0 * CPU_ISO_DX, -44.0 * CPU_ISO_DY)   # ikon (u, v) -> zemin
+    ch = 4.5
+    sub = QPolygonF([QPointF(ch, 1), QPointF(44 - ch, 1), QPointF(43, ch), QPointF(43, 44 - ch),
+                     QPointF(44 - ch, 43), QPointF(ch, 43), QPointF(1, 44 - ch), QPointF(1, ch)])
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    p.translate(0, 44.0 * CPU_ISO_DY)
+    n = 9
+    for i in range(n, 0, -1):     # alt kart kalınlığı (aşağı doğru)
+        p.save()
+        p.translate(0, CPU_ISO_T * i / n)
+        p.setTransform(xf, True)
+        p.setPen(QPen(green, 1.3) if i == n else Qt.PenStyle.NoPen)
+        p.setBrush(c_deep)
+        p.drawPolygon(sub)
+        p.restore()
+    p.save()
+    p.setTransform(xf, True)
+    draw_am5_cpu_icon(p, 0, 0, 1.0, color, phase, cpu_temp, model, brand=brand, series=series)
+    p.restore()
+    p.restore()
+
+
+RAM_ISO_T, RAM_ISO_GAP = 2.6, 30.0
+
+
+def ram_iso_size(n=2):
+    d = RAM_ISO_T + RAM_ISO_GAP * (n - 1)
+    return 88.0 + d * ISO_DX, 22.0 + d * ISO_DY
+
+
+def draw_ram_iso_icon(p, x, y, k, color, pct, phase, n=2):
+    """RAM 3/4: slotlardaki gibi arka arkaya dik duran modüller, kontaklar zeminde."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    body = QPainterPath()
+    body.addPolygon(QPolygonF([QPointF(1.0, 6.5), QPointF(4.0, 3.5), QPointF(84.0, 3.5), QPointF(87.0, 6.5),
+                               QPointF(87.0, 14.5), QPointF(85.5, 16.5), QPointF(2.5, 16.5), QPointF(1.0, 14.5)]))
+    body.closeSubpath()
+    diff = QPainterPath()
+    diff.addRoundedRect(QRectF(4.5, 0.4, 79.0, 2.4), 1.2, 1.2)
+    pcb = QPainterPath()
+    pcb.addRoundedRect(QRectF(3.0, 16.0, 82.0, 5.4), 1.0, 1.0)
+    total_d = RAM_ISO_T + RAM_ISO_GAP * (n - 1)
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    p.translate(0, total_d * ISO_DY)
+    for i in range(n - 1, -1, -1):           # arkadaki modül önce
+        d0 = i * RAM_ISO_GAP
+        p.save()
+        p.translate(d0 * ISO_DX, -d0 * ISO_DY)
+        extrude_paths(p, [pcb, body, diff], RAM_ISO_T, color)
+        draw_ddr5_stick_icon(p, 0, 0, 1.0, color, pct, phase, i)
+        p.restore()
+    p.restore()
+
+
 def draw_refresh_icon(p, cx, cy, r, color, angle=0.0, hover=False):
     """Yenile ikonu (dairesel ok) — ikon diliyle aynı: vurgu konturu, koyu dolgu, yuvarlak uçlar."""
     green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
@@ -6944,6 +7278,70 @@ def draw_ddr5_stick_icon(p, x, y, k, color, pct, phase, idx=0):
     p.restore()
 
 
+class TopAppsSampler:
+    """Tam ekran pano açıkken arka planda 3 sn'de bir uygulama bazlı CPU %, GPU % ve RAM ölçer
+    (pc_izleyici.ResourceSampler: Windows'ta PDH, Linux'ta /proc + amdgpu/nvidia fdinfo)."""
+
+    INTERVAL = 3.0
+
+    def __init__(self):
+        import threading
+        self.lock = threading.Lock()
+        self.data = {}
+        self._run = False
+        self._thread = None
+        self._sampler = None
+
+    def start(self):
+        import threading
+        if self._run:
+            return
+        self._run = True
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._run = False
+
+    def _loop(self):
+        try:
+            app_d = os.path.dirname(os.path.abspath(__file__))
+            if app_d not in sys.path:
+                sys.path.insert(0, app_d)
+            import pc_izleyici as _pci
+            self._sampler = _pci.ResourceSampler()
+        except Exception:
+            self._run = False
+            return
+        while self._run:
+            try:
+                d = self._sampler.sample()
+                with self.lock:
+                    self.data = d
+            except Exception:
+                pass
+            t_end = time.monotonic() + self.INTERVAL
+            while self._run and time.monotonic() < t_end:
+                time.sleep(0.2)
+
+    def rows(self, total_ram_mb, n=8):
+        """Anlık en çok kaynak kullanan programlar: (ad, cpu %, gpu %, ram %), toplam yüke göre sıralı."""
+        with self.lock:
+            items = list(self.data.items())
+        out = []
+        for name, v in items:
+            ram_pct = v.get("ram_mb", 0.0) / max(1.0, total_ram_mb) * 100.0
+            out.append((name, v.get("cpu_pct", 0.0), v.get("gpu_pct", 0.0), ram_pct))
+        out.sort(key=lambda r: r[1] + r[2] + r[3], reverse=True)
+        return out[:n]
+
+    def top(self, key, n=3):
+        with self.lock:
+            items = list(self.data.items())
+        items.sort(key=lambda kv: kv[1].get(key, 0.0), reverse=True)
+        return [(name, v) for name, v in items[:n] if v.get(key, 0.0) > 0.05]
+
+
 class FullscreenDash(QWidget):
     """Sol monitörü kaplayan tam ekran izleme panosu. Veriyi HUD'un telemetrisinden alır,
     son 5 dakikayı kendi geçmişinde tutar; aktif tema ve vurgu rengiyle çizilir.
@@ -6978,7 +7376,14 @@ class FullscreenDash(QWidget):
         self.ART_RECTS = (QRectF(1236, 40, 52, 52),      # yenile düğmesi (dönerken)
                           QRectF(836, 190, 290, 120),    # GPU kartı görseli
                           QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
-                          QRectF(1116, 728, 236, 180))   # RAM modülleri
+                          QRectF(1116, 728, 236, 180),   # RAM modülleri
+                          QRectF(836, 724, 244, 140))    # PSU
+        self.top_apps = TopAppsSampler()
+        self.psu_fan_angle = 0.0
+        try:
+            self.iso = bool(hud.settings.value("dash_iso", False, type=bool))
+        except Exception:
+            self.iso = False
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(40)
         self.anim_timer.timeout.connect(self._on_anim)
@@ -7004,9 +7409,11 @@ class FullscreenDash(QWidget):
         super().showEvent(e)
         self._glass = bool(self.hud.theme == "mica" and apply_win11_backdrop(self, True, kind=3))
         self.anim_timer.start()
+        self.top_apps.start()
 
     def hideEvent(self, e):
         self.anim_timer.stop()
+        self.top_apps.stop()
         super().hideEvent(e)
 
     def _on_anim(self):
@@ -7015,6 +7422,7 @@ class FullscreenDash(QWidget):
         rpm = t.fan_rpm or 0
         if rpm > 0:   # fan dönüş hızı RPM ile orantılı (görsel amaçlı)
             self.fan_angle = (self.fan_angle + 6.0 + 22.0 * min(1.0, rpm / 3000.0)) % 360.0
+        self.psu_fan_angle = (self.psu_fan_angle + 3.0 + 12.0 * min(1.0, (t.psu_watt or 0) / 700.0)) % 360.0
         ox, oy, sc = self._xf
         for r in self.ART_RECTS:
             self.update(QRectF(ox + r.x() * sc, oy + r.y() * sc, r.width() * sc, r.height() * sc)
@@ -7035,17 +7443,40 @@ class FullscreenDash(QWidget):
         ox, oy, sc = self._xf
         return QPointF((pos.x() - ox) / sc, (pos.y() - oy) / sc)
 
+    def set_iso(self, on):
+        """3/4 görünüm: ekran kartı, işlemci, RAM (ve her zaman güç kaynağı) zemine oturan 3/4 çizim."""
+        self.iso = bool(on)
+        if "--snapshot" not in sys.argv:
+            try:
+                self.hud.settings.setValue("dash_iso", self.iso)
+            except Exception:
+                pass
+        self.update()
+
     def mousePressEvent(self, e):
+        lp = self._logical(e.position())
         btn = getattr(self, "_refresh_btn", None)
-        if e.button() == Qt.MouseButton.LeftButton and btn is not None and btn.contains(self._logical(e.position())):
+        if e.button() == Qt.MouseButton.LeftButton and btn is not None and btn.contains(lp):
             self.hud.redetect_game()
+            e.accept()
+            return
+        ib = getattr(self, "_iso_btn", None)
+        if e.button() == Qt.MouseButton.LeftButton and ib is not None and ib.contains(lp):
+            self.set_iso(not self.iso)
             e.accept()
             return
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
         btn = getattr(self, "_refresh_btn", None)
-        hov = bool(btn is not None and btn.contains(self._logical(e.position())))
+        ib = getattr(self, "_iso_btn", None)
+        lp = self._logical(e.position())
+        hov = bool(btn is not None and btn.contains(lp))
+        ihov = bool(ib is not None and ib.contains(lp))
+        if ihov != getattr(self, "_iso_hover", False):
+            self._iso_hover = ihov
+            self.setCursor(Qt.CursorShape.PointingHandCursor if (hov or ihov) else Qt.CursorShape.ArrowCursor)
+            self.update()
         if hov != getattr(self, "_refresh_hover", False):
             self._refresh_hover = hov
             self.setCursor(Qt.CursorShape.PointingHandCursor if hov else Qt.CursorShape.ArrowCursor)
@@ -7053,9 +7484,10 @@ class FullscreenDash(QWidget):
         super().mouseMoveEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        btn = getattr(self, "_refresh_btn", None)
-        if btn is not None and btn.contains(self._logical(e.position())):
-            return
+        lp = self._logical(e.position())
+        for b in (getattr(self, "_refresh_btn", None), getattr(self, "_iso_btn", None)):
+            if b is not None and b.contains(lp):
+                return
         self.hud.toggle_full_dash(False)
 
     def contextMenuEvent(self, e):
@@ -7358,13 +7790,13 @@ class FullscreenDash(QWidget):
                     p.drawRoundedRect(QRectF(bx, by + bh - fh, bw, fh), min(5, bw / 2), min(5, bw / 2))
 
         # ---------------- Geçmiş grafikleri ----------------
-        r = QRectF(28, 684, 1060, 320)
+        r = QRectF(28, 684, 420, 320)
         self._card(p, r, f"SON {self.HIST_SEC // 60} DAKİKA")
         n = self.h_gpu_load.maxlen
         c1 = QRectF(r.x() + 24, r.y() + 66, r.width() - 96, 92)
         c2 = QRectF(r.x() + 24, r.y() + 206, r.width() - 96, 92)
         self._text(p, QRectF(c1.x(), c1.y() - 24, 200, 20), "Yük %", 12, self.c_dim, weight=QFont.Weight.Bold)
-        self._legend(p, c1.x() + 90, c1.y() - 24, [("GPU", acc), ("CPU", sec)])
+        self._legend(p, c1.x() + 70, c1.y() - 24, [("GPU", acc), ("CPU", sec)])
         self._grid(p, c1, 2, ["100", "50", "0"])
         self._series(p, c1, self._padded(self.h_gpu_load, n), 0, 100, acc)
         self._series(p, c1, self._padded(self.h_cpu_load, n), 0, 100, sec, False)
@@ -7372,7 +7804,55 @@ class FullscreenDash(QWidget):
         tmax = max(60.0, math.ceil((max(temps) if temps else 60.0) / 10.0) * 10.0 + 10.0)
         tmin = max(0.0, math.floor((min(temps) if temps else 30.0) / 10.0) * 10.0 - 10.0)
         self._text(p, QRectF(c2.x(), c2.y() - 24, 200, 20), "Sıcaklık °C", 12, self.c_dim, weight=QFont.Weight.Bold)
-        self._legend(p, c2.x() + 130, c2.y() - 24, [("GPU", acc), ("CPU", sec)])
+        self._legend(p, c2.x() + 110, c2.y() - 24, [("GPU", acc), ("CPU", sec)])
+
+        # ---------------- En çok kullanan uygulamalar ----------------
+        r = QRectF(468, 684, 340, 320)
+        self._card(p, r, "EN ÇOK KULLANANLAR")
+        total_ram_mb = max(1.0, (t.ram_total_gb or 0) * 1024.0)
+        ram_col = tier_color(t.ram_pct, acc, warm)
+        cols = (("CPU", sec, r.x() + 158), ("GPU", acc, r.x() + 218), ("RAM", ram_col, r.x() + 278))
+        hy = r.y() + 48
+        self._text(p, QRectF(r.x() + 24, hy, 130, 20), "PROGRAM", 11, self.c_dim, weight=QFont.Weight.Bold)
+        for title, col, cx0 in cols:
+            self._text(p, QRectF(cx0, hy, 46, 20), title, 11, col, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        p.setPen(QPen(self.c_grid, 1))
+        p.drawLine(QPointF(r.x() + 24, hy + 24), QPointF(r.right() - 24, hy + 24))
+        rows = self.top_apps.rows(total_ram_mb, 8)
+        if not rows:
+            self._text(p, QRectF(r.x() + 24, hy + 40, r.width() - 48, 24), "ölçülüyor…", 12, self.c_dim,
+                       Qt.AlignmentFlag.AlignCenter, QFont.Weight.DemiBold)
+        for i, (name, cpu_v, gpu_v, ram_v) in enumerate(rows):
+            yy = hy + 32 + i * 28
+            p.setFont(self._font(12, QFont.Weight.Bold))
+            nm = p.fontMetrics().elidedText(str(name), Qt.TextElideMode.ElideRight, 124)
+            self._text(p, QRectF(r.x() + 24, yy, 128, 20), nm, 12, self.c_text, weight=QFont.Weight.Bold)
+            for (title, col, cx0), val in zip(cols, (cpu_v, gpu_v, ram_v)):
+                val = max(0.0, min(100.0, val))
+                txt = f"%{val:.0f}" if val >= 0.5 else "—"
+                self._text(p, QRectF(cx0, yy, 46, 20), txt, 12, self.c_text if val >= 0.5 else self.c_dim,
+                           Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._bar(p, QRectF(cx0 + 4, yy + 21, 42, 3), val, col)
+
+        # ---------------- Güç kaynağı (3/4 görünüm) + sistem gücü ----------------
+        r = QRectF(828, 684, 260, 320)
+        self._card(p, r, "GÜÇ KAYNAĞI")
+        pw, ph = psu_icon_size()
+        pk = 2.15
+        px0 = r.x() + (r.width() - pw * pk) / 2
+        py0 = r.y() + 50
+        self._glow(p, r.center().x(), py0 + ph * pk * 0.55, pw * pk * 0.6, ph * pk * 0.6, acc,
+                   0.15 + 0.7 * min(1.0, (t.psu_watt or 0) / 700.0))
+        draw_ground(p, px0 - 10, px0 + pw * pk + 10, py0 + ph * pk + 1, acc, pw * pk * 0.9)
+        draw_psu_icon(p, px0, py0, pk, acc, self.phase, self.psu_fan_angle, t.psu_watt)
+        self._text(p, QRectF(r.x() + 24, r.y() + 190, r.width() - 48, 22), "SİSTEM GÜCÜ", 12, self.c_dim,
+                   Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 24, r.y() + 212, r.width() - 48, 46), f"{t.psu_watt} W", 30, acc,
+                   Qt.AlignmentFlag.AlignCenter)
+        gw = f"{t.gpu_watt} W" if t.gpu_watt else "—"
+        cw = f"{t.cpu_watt} W" if t.cpu_watt else "—"
+        self._text(p, QRectF(r.x() + 24, r.y() + 266, r.width() - 48, 24), f"GPU {gw}  ·  CPU {cw}", 12, self.c_dim,
+                   Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
         self._grid(p, c2, 2, [f"{int(tmax)}", f"{int((tmax + tmin) / 2)}", f"{int(tmin)}"])
         self._series(p, c2, self._padded(self.h_gpu_temp, n), tmin, tmax, acc)
         self._series(p, c2, self._padded(self.h_cpu_temp, n), tmin, tmax, sec, False)
@@ -7395,8 +7875,9 @@ class FullscreenDash(QWidget):
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         p.setPen(QPen(self.c_grid, 1))
         p.drawLine(QPointF(r.x() + 24, r.y() + 262), QPointF(r.right() - 24, r.y() + 262))
-        self._text(p, QRectF(r.x() + 24, r.y() + 268, 200, 40), "SİSTEM GÜCÜ", 13, self.c_dim, weight=QFont.Weight.Bold)
-        self._text(p, QRectF(r.x() + 24, r.y() + 268, r.width() - 48, 40), f"{t.psu_watt} W", 22, acc,
+        self._text(p, QRectF(r.x() + 24, r.y() + 268, 200, 40), "BOŞ", 13, self.c_dim, weight=QFont.Weight.Bold)
+        self._text(p, QRectF(r.x() + 24, r.y() + 268, r.width() - 48, 40),
+                   f"{max(0.0, (t.ram_total_gb or 0) - (t.ram_used_gb or 0)):.1f} GB", 22, acc,
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         # ---------------- Ağ / disk / ping ----------------
@@ -7444,6 +7925,13 @@ class FullscreenDash(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(glow))
         p.drawEllipse(QPointF(cx, top + h * 0.55), w * 0.55, h * 0.75)
+        if self.iso:
+            k = 2.2
+            gw, gh = gpu_iso_size()
+            x0 = cx - gw * k / 2
+            draw_ground(p, x0 - 14, x0 + gw * k + 14, top + gh * k + 1, acc, gw * k * 0.9)
+            draw_gpu_iso_icon(p, x0, top, k, acc, self.fan_angle, self.hud._draw_gpu_3fan_icon)
+            return
         p.save()
         p.translate(cx - w / 2, top)
         p.scale(k, k)
@@ -7465,6 +7953,13 @@ class FullscreenDash(QWidget):
         self._glow(p, cx, cy, size * 0.9, size * 0.62, acc,
                    (0.2 + 0.8 * load) * (0.8 + 0.2 * math.sin(self.phase * (2.0 + load * 4.0))))
         brand, series, model, _lbl = cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))
+        if self.iso:
+            k = 2.6
+            cw, chh = cpu_iso_size()
+            x0, y0 = cx - cw * k / 2, cy - chh * k / 2 + 4
+            draw_ground(p, x0 - 10, x0 + cw * k + 10, y0 + chh * k + 1, acc, cw * k * 0.9)
+            draw_cpu_iso_icon(p, x0, y0, k, acc, self.phase, t.cpu_temp, model, brand, series)
+            return
         draw_am5_cpu_icon(p, cx - size / 2, cy - size / 2, size / 44.0, acc, self.phase,
                           t.cpu_temp, model, brand=brand, series=series)
 
@@ -7473,6 +7968,13 @@ class FullscreenDash(QWidget):
         k = area.width() / 88.0
         self._glow(p, area.center().x(), area.center().y(), area.width() * 0.55, area.height() * 0.6,
                    acc, 0.15 + 0.6 * pct / 100.0)
+        if self.iso:
+            rw, rh = ram_iso_size(2)
+            k = area.width() / rw
+            y0 = area.y() + (area.height() - rh * k) / 2 - 6
+            draw_ground(p, area.x() - 6, area.right() + 6, y0 + rh * k + 1, acc, area.width() * 0.9)
+            draw_ram_iso_icon(p, area.x(), y0, k, acc, pct, self.phase, 2)
+            return
         gap_u = (area.height() / k - 2 * 22.0)
         for i in range(2):
             draw_ddr5_stick_icon(p, area.x(), area.y() + i * (22.0 + gap_u) * k, k, acc, pct, self.phase, i)
@@ -7499,6 +8001,15 @@ class FullscreenDash(QWidget):
         self._text(p, QRectF(560, 88, 800, 28), f"{TR_DAYS[now.weekday()]}  ·  {now.day} {TR_MONTHS[now.month - 1]} {now.year}",
                    13, dim, Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
         # oyunu yeniden algıla düğmesi (sağ bloğun solunda)
+        # 3/4 görünüm düğmesi
+        self._iso_btn = QRectF(1176, 48, 52, 36)
+        ib = self._iso_btn
+        on = self.iso
+        _g, c_mid, c_dark, c_deep, c_blade = icon_palette(acc)
+        p.setPen(QPen(acc if (on or getattr(self, "_iso_hover", False)) else c_mid, 1.3))
+        p.setBrush(c_blade if on else c_deep)
+        p.drawRoundedRect(ib, 10, 10)
+        self._text(p, ib, "3/4", 13, acc if on else dim, Qt.AlignmentFlag.AlignCenter)
         self._refresh_btn = QRectF(1242, 46, 40, 40)
         draw_refresh_icon(p, 1262, 66, 20, acc, self.hud._refresh_spin_angle(), getattr(self, "_refresh_hover", False))
         # oyun / oturum
