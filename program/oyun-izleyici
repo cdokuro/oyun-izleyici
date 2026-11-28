@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.7"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.8"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -6671,8 +6671,14 @@ class HudWindow(QWidget):
             p.setBrush(QColor(pal["upd_hover"] if self.update_hover else pal["upd_bg"]))
             p.drawRoundedRect(ur, 6, 6)
             p.setPen(white if self.update_hover else green)
-            vtag = f"v{self.sync.remote_version} " if getattr(self.sync, "remote_version", None) else ""
-            p.drawText(ur, Qt.AlignmentFlag.AlignCenter, f"⬆ {vtag}GÜNCELLEME VAR — TIKLA VE GÜNCELLE")
+            vtag = f"  ·  v{self.sync.remote_version}" if getattr(self.sync, "remote_version", None) else ""
+            upd_txt = f"⬆  GÜNCELLE{vtag}"
+            for fsz in (12, 11, 10, 9):     # kutuya her zaman sığsın
+                p.setFont(self._font(fsz))
+                if p.fontMetrics().horizontalAdvance(upd_txt) <= ur.width() - 16:
+                    break
+            p.drawText(ur, Qt.AlignmentFlag.AlignCenter, upd_txt)
+            p.setFont(f_sub_brand)
         else:
             p.setPen(green)
             total_pc_line = ""
