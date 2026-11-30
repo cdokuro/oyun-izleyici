@@ -261,7 +261,19 @@ Icon=utilities-system-monitor
 Terminal=false
 NoDisplay=true
 EOF
+cat > "$HOME/.local/share/applications/raven-watch-reset.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Raven Watch Ölçümü Sıfırla
+Comment=Oyundayken FPS ölçümünü 2,5 sn sonra sıfırdan başlatır; menüdeki FPS istatistiklere girmez (Ctrl+Alt+R)
+Exec=$HOME/.local/bin/oyun-izleyici --reset-stats
+Icon=view-refresh
+Terminal=false
+NoDisplay=true
+EOF
 if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-reset.desktop" --key "_launch" "Ctrl+Alt+R" 2>/dev/null || true
+    kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-reset.desktop" --key "_k_friendly_name" "Raven Watch Ölçümü Sıfırla" 2>/dev/null || true
     kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-toggle.desktop" --key "_launch" "Ctrl+Shift+R" 2>/dev/null || true
     kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-toggle.desktop" --key "_k_friendly_name" "Raven Watch HUD Aç/Kapat" 2>/dev/null || true
 fi

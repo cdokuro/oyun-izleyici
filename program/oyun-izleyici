@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.8"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.9"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -44,6 +44,16 @@ else:
 # ~20 MB RAM ile 7/24 çalışan pc_izleyici arka plan servisini başlatır.
 # =============================================================================
 _UI_FLAGS = {"--hud", "--dashboard", "--rapor", "--sync", "--tani", "--snapshot", "--eski", "--auto-hud", "--deps-check"}
+if __name__ == "__main__" and "--reset-stats" in sys.argv:
+    # Oyun içi kısayol (Linux: Ctrl+Alt+R) -> açık HUD ölçümü 2,5 sn sonra sıfırdan başlatır
+    _d = (os.path.join(os.environ.get("LOCALAPPDATA", ""), "oyun-izleyici") if sys.platform.startswith("win")
+          else os.path.join(os.path.expanduser("~"), ".local", "share", "oyun-izleyici"))
+    try:
+        os.makedirs(_d, exist_ok=True)
+        open(os.path.join(_d, ".hud_reset"), "w").close()
+    except OSError:
+        pass
+    sys.exit(0)
 if __name__ == "__main__" and "--toggle-hud" in sys.argv:
     _app_dir = os.path.dirname(os.path.abspath(__file__))
     if _app_dir not in sys.path:
@@ -307,6 +317,9 @@ class SessionAccumulator:
         self._low_run = []        # şu an süren <15 FPS serisi (yükleme mi takılma mı: seri bitince belli olur)
         self._low_run_n = 0
         self.stutters = 0         # ani kare takılması sayısı (>25 ms ve ortalamanın >=2.2x)
+        self._fps_from = 0        # "ölçümü sıfırla" sonrası FPS istatistiklerinin başladığı satır
+        self._active_from = 0
+        self.fps_resets = 0
         self.resolution = None    # aktif ekran çözünürlüğü + Hz (ör. 2560x1440@180Hz)
         self._tl_points = []      # 10 sn'lik oturum zaman çizelgesi: [[sec, fps, gpu_c, cpu_c, gpu_w], ...]
         self._tl_last_bucket = -1
@@ -382,6 +395,17 @@ class SessionAccumulator:
         v = rec.get("gpu_vram_used")
         self.log_hw["vram"].add(v * 1024.0 if v else None)  # GB -> MB
 
+    def reset_fps_stats(self):
+        """Oyun içi 'ölçümü sıfırla': FPS / frametime / takılma istatistikleri bu andan itibaren sayılır
+        (menüdeki sabit ya da düşük FPS ortalamayı ve 1% low'u bozmasın). Süre, sıcaklık ve güç korunur."""
+        self._fps_from = len(self.fps)
+        self._active_from = len(self.active_fps)
+        self.ft = _Stat()
+        self.active_ft = _Stat()
+        self.stutters = 0
+        self._low_run, self._low_run_n = [], 0
+        self.fps_resets += 1
+
     def add_panel_sample(self, t):
         self.panel_hw["gpu_temp"].add(t.gpu_temp)
         self.panel_hw["cpu_temp"].add(t.cpu_temp)
@@ -443,8 +467,12 @@ class SessionAccumulator:
         if n_total == 0:
             return None
         pending = [lf for lf, _ in self._low_run] if 0 < self._low_run_n < self.LOAD_RUN_ROWS else []
-        active = list(self.active_fps) + pending     # süren kısa düşüş de takılmadır
-        base_pool = active if len(active) >= max(20, n_total // 5) else self.fps
+        # Sıfırlama sonrası en az ~10 sn veri varsa yalnız o kısım; yoksa tüm oturum
+        fps_pool = self.fps[self._fps_from:] if len(self.fps) - self._fps_from >= 100 else self.fps
+        act_src = (self.active_fps[self._active_from:] if len(self.active_fps) - self._active_from >= 50
+                   else self.active_fps)
+        active = list(act_src) + pending     # süren kısa düşüş de takılmadır
+        base_pool = active if len(active) >= max(20, len(fps_pool) // 5) else fps_pool
         vals = self.filter_menu_outliers(sorted(base_pool))
         n = len(vals)
         n1 = max(1, n // 100)
@@ -3152,6 +3180,15 @@ class HardwareTelemetry:
     def capturing(self):
         return self.capture is not None and self.capture._active is not None
 
+    def reset_live_stats(self):
+        """Canlı FPS / 1% low / ortalama / takılma ölçümünü sıfırdan başlat (oturum süresi korunur)."""
+        self.fps_hist.clear()
+        self.ft_hist.clear()
+        self.fps_low = self.fps_avg = None
+        self.stutters = 0
+        if self.session is not None:
+            self.session.reset_fps_stats()
+
     def redetect(self):
         """Oyunu yeniden algıla: kare yakalayıcıyı dürt ve log taramasını hemen tekrarla."""
         self._last_scan = 0.0
@@ -5276,18 +5313,72 @@ class HudWindow(QWidget):
             self.full_dash.apply_theme()
 
     REFRESH_SPIN_SEC = 3.0
+    RESET_DELAY_MS = 2500
+    HOTKEY_RESET_ID = 0x5253     # Ctrl+Alt+R (AltGr+R)
 
-    def redetect_game(self):
-        """'Oyunu yeniden algıla' düğmesi / menüsü."""
+    def schedule_stats_reset(self):
+        """2,5 sn sonra ölçümü sıfırla: menüden oyuna geçmek için zaman tanır."""
+        self._reset_pending = True
+        QTimer.singleShot(self.RESET_DELAY_MS, self._do_stats_reset)
+
+    def _do_stats_reset(self):
+        self._reset_pending = False
+        self.telemetry.reset_live_stats()
+        if self.full_dash is not None:
+            self.full_dash.h_fps.clear()
+        self._reset_note_until = time.monotonic() + 4.0
+        self.update()
+
+    def _install_reset_hotkey(self):
+        """Windows: AltGr+R / Ctrl+Alt+R oyun içinde de çalışan genel kısayol (HUD açıkken)."""
+        if not IS_WIN or getattr(self, "_hk_filter", None) is not None:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            from PySide6.QtCore import QAbstractNativeEventFilter
+            hud = self
+
+            class _HotkeyFilter(QAbstractNativeEventFilter):
+                def nativeEventFilter(self, event_type, message):
+                    try:
+                        if event_type in (b"windows_generic_MSG", "windows_generic_MSG"):
+                            msg = wintypes.MSG.from_address(int(message))
+                            if msg.message == 0x0312 and msg.wParam == HudWindow.HOTKEY_RESET_ID:
+                                hud.redetect_game(report=False)
+                                return True, 0
+                    except Exception:
+                        pass
+                    return False, 0
+
+            u32 = ctypes.windll.user32
+            u32.RegisterHotKey.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]
+            u32.RegisterHotKey.restype = ctypes.c_int
+            # MOD_ALT (1) | MOD_CONTROL (2) | MOD_NOREPEAT (0x4000), VK_R; hwnd=NULL -> bu iş parçacığının kuyruğu
+            ok = u32.RegisterHotKey(None, self.HOTKEY_RESET_ID, 0x0001 | 0x0002 | 0x4000, 0x52)
+            if ok:
+                self._hk_filter = _HotkeyFilter()
+                QApplication.instance().installNativeEventFilter(self._hk_filter)
+        except Exception:
+            self._hk_filter = None
+
+    def redetect_game(self, report=True):
+        """'Oyunu yeniden algıla' düğmesi / menüsü / AltGr+R: kare yakalayıcıyı yenile ve 2,5 sn sonra
+        ölçümü sıfırdan başlat (menüdeki sabit ya da düşük FPS istatistiklere girmesin)."""
+        self._game_before_redetect = self.telemetry.game_name
         self.telemetry.redetect()
+        self.schedule_stats_reset()
         self._redetect_until = time.monotonic() + self.REFRESH_SPIN_SEC
         self.update()
         if self._dash_visible():
             self.full_dash.update()
-        QTimer.singleShot(7000, self._report_redetect)
+        if report:
+            QTimer.singleShot(7000, self._report_redetect)
 
     def _report_redetect(self):
         t = self.telemetry
+        if t.game_name and t.game_name == getattr(self, "_game_before_redetect", None):
+            return     # aynı oyun zaten algılıydı: oyun içinde gereksiz bildirim gösterme
         if t.game_name:
             notify("Raven Watch — Oyun algılandı", f"{t.game_name}" + (f" · {t.fps} FPS" if t.fps is not None else ""))
             return
@@ -5496,6 +5587,7 @@ class HudWindow(QWidget):
         super().showEvent(event)
         self._apply_backdrop()
         self._enforce_win_topmost()
+        self._install_reset_hotkey()
 
     def _apply_backdrop(self):
         """Mica temasında HUD'un arkasına gerçek Windows 11 Acrylic camı (destek varsa)."""
@@ -5597,6 +5689,13 @@ class HudWindow(QWidget):
                 self.shutdown()
                 QApplication.instance().quit()
                 return
+        reset_flag = os.path.join(DATA_DIR, ".hud_reset")
+        if os.path.exists(reset_flag):          # oyun-izleyici --reset-stats (Linux kısayolu)
+            try:
+                os.remove(reset_flag)
+            except OSError:
+                pass
+            self.redetect_game(report=False)
         self._topmost_tick = getattr(self, "_topmost_tick", 0) + 1
         if self._topmost_tick % 4 == 0:
             self._enforce_win_topmost()
@@ -5818,7 +5917,8 @@ class HudWindow(QWidget):
         act_iso.setChecked(bool(self.full_dash is not None and self.full_dash.iso))
         act_iso.triggered.connect(lambda checked=False: self.full_dash.set_iso(checked) if self.full_dash else None)
         menu.addAction(act_iso)
-        act_redetect = QAction("🔄 Oyunu Yeniden Algıla", self)
+        act_redetect = QAction("🔄 Yeniden Algıla + Ölçümü Sıfırla (AltGr+R)" if IS_WIN
+                               else "🔄 Yeniden Algıla + Ölçümü Sıfırla (Ctrl+Alt+R)", self)
         act_redetect.triggered.connect(self.redetect_game)
         menu.addAction(act_redetect)
         act_hist = QAction("📊 Oyun Geçmişi…", self)
@@ -6664,7 +6764,11 @@ class HudWindow(QWidget):
 
         f_sub_brand = self._font(12 if t.game_name else 11)
         p.setFont(f_sub_brand)
-        if self.sync and self.sync.update_available:
+        if getattr(self, "_reset_pending", False) or getattr(self, "_reset_note_until", 0.0) > time.monotonic():
+            note = "Ölçüm 2 sn içinde sıfırlanıyor…" if getattr(self, "_reset_pending", False) else "✓ Ölçüm sıfırlandı"
+            p.setPen(green)
+            p.drawText(QRectF(8, y_footer + 44, W - 16, 22), Qt.AlignmentFlag.AlignCenter, note)
+        elif self.sync and self.sync.update_available:
             ur = self._update_rect()
             pal = theme_palette(self.theme, self.accent_hex)
             p.setPen(QPen(green, 1.5))
