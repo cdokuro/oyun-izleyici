@@ -18,7 +18,7 @@ import time
 import math
 from collections import deque
 
-APP_VERSION = "0.5.9"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
+APP_VERSION = "0.5.10"  # MAJOR.MINOR.PATCH — v1.0.0 yalnızca sahibi "tam oldu" deyince çıkar; eski 4.x numaraları bundan ESKİ sayılır (bkz. version_key)
 
 def version_key(v):
     """Sürüm karşılaştırma anahtarı. 0.4.8'e (depo adı "ravenwatch" olunca) geçmeden önceki
@@ -1467,7 +1467,11 @@ def apply_app_update(parent_win=None):
                     notify("Raven Watch — Güncelleme Hatası",
                            f"doğrulama başarısız: {name} (release varlığı yok)")
                     return
-                tmp_fd, tmp_path = _tmp.mkstemp(prefix=f"oi_upd_{name}_")
+                # Geçici dosya hedefle AYNI klasörde: os.replace dosya sistemleri arasında
+                # taşıyamaz (Linux'ta /tmp tmpfs, ~/.local/bin btrfs/ext4 -> EXDEV).
+                upd_dir = os.path.dirname(inst_bin)
+                os.makedirs(upd_dir, exist_ok=True)
+                tmp_fd, tmp_path = _tmp.mkstemp(prefix=f".oi_upd_{name}_", dir=upd_dir)
                 os.close(tmp_fd)
                 downloaded[name] = tmp_path
                 try:
