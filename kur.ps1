@@ -190,9 +190,12 @@ function New-Shortcut([string]$path) {
     $lnk.Arguments = '"' + $AppFile + '"'
     $lnk.WorkingDirectory = $Data
     $lnk.Description = "Raven Watch"
+    $ico = Join-Path $Data "ravenwatch.ico"
+    if (Test-Path $ico) { $lnk.IconLocation = "$ico,0" }
     $lnk.Save()
 }
 Say "Baslat menusu ve otomatik baslatma kisayollari"
+try { & $VenvPy $AppFile --write-icon | Out-Null } catch {}
 New-Shortcut (Join-Path ([Environment]::GetFolderPath("Programs")) "Raven Watch.lnk")
 New-Shortcut (Join-Path ([Environment]::GetFolderPath("Startup"))  "Raven Watch.lnk")
 

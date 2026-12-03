@@ -235,6 +235,10 @@ if [[ -n "${OI_KOMUTA_KEY:-}" ]]; then
 fi
 say "Uygulama menüsü, Ctrl+Shift+R HUD kısayolu ve otomatik başlatma"
 mkdir -p "$HOME/.local/share/applications" "$HOME/.config/autostart"
+APP_ICON="utilities-system-monitor"
+if "$HOME/.local/bin/oyun-izleyici" --write-icon >/dev/null 2>&1 && [[ -f "$HOME/.local/share/oyun-izleyici/ravenwatch.png" ]]; then
+    APP_ICON="$HOME/.local/share/oyun-izleyici/ravenwatch.png"
+fi
 write_desktop() {  # $1 = hedef dosya, $2 = Exec satırı, $3 = ek satırlar
     cat > "$1" <<EOF
 [Desktop Entry]
@@ -242,7 +246,7 @@ Type=Application
 Name=Raven Watch
 Comment=Raven Watch — canlı FPS / donanım izleyici, oyun geçmişi ve PC karşılaştırma
 Exec=$2
-Icon=utilities-system-monitor
+Icon=$APP_ICON
 Terminal=false
 Categories=System;Monitor;Game;
 $3
@@ -257,7 +261,7 @@ Type=Application
 Name=Raven Watch HUD Aç/Kapat
 Comment=Oyundayken Raven Watch HUD panelini açar veya kapatır (Ctrl+Shift+R)
 Exec=$HOME/.local/bin/oyun-izleyici --toggle-hud
-Icon=utilities-system-monitor
+Icon=$APP_ICON
 Terminal=false
 NoDisplay=true
 EOF

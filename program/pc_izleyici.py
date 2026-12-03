@@ -2079,7 +2079,7 @@ class ResourceSampler:
             return {}
         now = time.time()
         vram_by_pid, gpu_by_pid = (self._win_pdh.sample() if self._win_pdh else linux_sample_gpu_by_pid())
-        agg = defaultdict(lambda: {"ram_mb": 0.0, "cpu_pct": 0.0, "gpu_pct": 0.0, "vram_mb": 0.0})
+        agg = defaultdict(lambda: {"ram_mb": 0.0, "cpu_pct": 0.0, "gpu_pct": 0.0, "vram_mb": 0.0, "pids": []})
         new_cpu = {}
 
         for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_times"]):
@@ -2124,6 +2124,7 @@ class ResourceSampler:
                 slot["cpu_pct"] = min(100.0, slot["cpu_pct"] + cpu_pct)
                 slot["gpu_pct"] = min(100.0, slot["gpu_pct"] + gpu)
                 slot["vram_mb"] += vram
+                slot["pids"].append(pid)
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
 
@@ -2901,7 +2902,20 @@ if IS_WIN:
         ]
 
     def _create_tray_hicon():
-        """16x16 parlak zümrüt yeşili 'nabız/oyun' tepsi simgesi üretir."""
+        """Tepsi simgesi: HUD'un yazdığı Raven Watch ikonu (ravenwatch.ico); yoksa 16x16 'nabız' simgesi."""
+        ico = os.path.join(DATA_DIR, "ravenwatch.ico")
+        if os.path.exists(ico):
+            try:
+                u = ctypes.windll.user32
+                u.LoadImageW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_int,
+                                         ctypes.c_int, ctypes.c_uint]
+                u.LoadImageW.restype = ctypes.c_void_p
+                sz = u.GetSystemMetrics(49) or 16          # SM_CXSMICON
+                h = u.LoadImageW(None, ico, 1, sz, sz, 0x10)  # IMAGE_ICON, LR_LOADFROMFILE
+                if h:
+                    return h
+            except Exception:
+                pass
         try:
             gdi32 = ctypes.windll.gdi32
             user32 = ctypes.windll.user32

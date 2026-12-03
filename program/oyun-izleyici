@@ -43,7 +43,7 @@ else:
 # UI bayrağı (--hud / --dashboard / --tani / --snapshot / --eski) yoksa
 # ~20 MB RAM ile 7/24 çalışan pc_izleyici arka plan servisini başlatır.
 # =============================================================================
-_UI_FLAGS = {"--hud", "--dashboard", "--rapor", "--sync", "--tani", "--snapshot", "--eski", "--auto-hud", "--deps-check"}
+_UI_FLAGS = {"--hud", "--dashboard", "--rapor", "--sync", "--tani", "--snapshot", "--eski", "--auto-hud", "--deps-check", "--write-icon"}
 if __name__ == "__main__" and "--reset-stats" in sys.argv:
     # Oyun içi kısayol (Linux: Ctrl+Alt+R) -> açık HUD ölçümü 2,5 sn sonra sıfırdan başlatır
     _d = (os.path.join(os.environ.get("LOCALAPPDATA", ""), "oyun-izleyici") if sys.platform.startswith("win")
@@ -5129,6 +5129,12 @@ def show_shortcuts_guide(parent=None, accent_hex="#40ff70", theme="klasik"):
       • <b>Fare Tekerleği (Yukarı / Aşağı):</b> Panelin boyutunu büyütür veya küçültür (<code>%70 – %150</code>).<br>
       • <b>Ctrl + Fare Tekerleği:</b> <b>Arka Plan &amp; Çizgi Saydamlığını</b> ayarlar (<code>%0 Tam Şeffaf – %100 Opak</code>).<br>
       &nbsp;&nbsp;<i>Not: Saydamlık kısıldığında yazılar, FPS sayıları ve grafikler %100 net/opak kalır; sadece arka plan ve çerçeve çizgileri şeffaflaşır!</i></p>
+      <p><b style="color:{acc};">🖥️ TAM EKRAN PANO</b><br>
+      • <b>{"AltGr + D" if IS_WIN else "Menü"}:</b> Panoyu açar; arkada kaldıysa öne getirir, öndeyse kapatır (görev çubuğunda görünmez).<br>
+      • <b>F11 veya sağ üstteki pencere düğmesi:</b> Tam ekran ↔ boyutlandırılabilir pencere. Pencerede başlıktan sürükle, kenarlardan boyutlandır.<br>
+      • <b>Sağ Tık → Tam Ekran Pano Ayarları:</b> Odak (her şeyin üstünde / normal pencere gibi) ve boyut seçimi.<br>
+      • <b>En Çok Kullananlar'da programa sağ tık:</b> Pencereye geç, dosya konumunu aç, görev yöneticisi, görevi sonlandır.<br>
+      • <b>Esc veya çift tık:</b> Panoyu kapatır.</p>
 
       <p><b style="color:{acc};">🎮 OYUN İÇİ GÖSTERGE (MANGOHUD) KISAYOLLARI</b><br>
       • <b>Sağ Shift + F12:</b> Oyun içindeyken MangoHud FPS göstergesini anında gizler veya gösterir.<br>
@@ -5319,6 +5325,7 @@ class HudWindow(QWidget):
     REFRESH_SPIN_SEC = 3.0
     RESET_DELAY_MS = 2500
     HOTKEY_RESET_ID = 0x5253     # Ctrl+Alt+R (AltGr+R)
+    HOTKEY_DASH_ID = 0x5244      # Ctrl+Alt+D (AltGr+D): tam ekran panoyu aç / öne getir / kapat
 
     def schedule_stats_reset(self):
         """2,5 sn sonra ölçümü sıfırla: menüden oyuna geçmek için zaman tanır."""
@@ -5351,6 +5358,9 @@ class HudWindow(QWidget):
                             if msg.message == 0x0312 and msg.wParam == HudWindow.HOTKEY_RESET_ID:
                                 hud.redetect_game(report=False)
                                 return True, 0
+                            if msg.message == 0x0312 and msg.wParam == HudWindow.HOTKEY_DASH_ID:
+                                QTimer.singleShot(0, hud.dash_hotkey)
+                                return True, 0
                     except Exception:
                         pass
                     return False, 0
@@ -5360,7 +5370,8 @@ class HudWindow(QWidget):
             u32.RegisterHotKey.restype = ctypes.c_int
             # MOD_ALT (1) | MOD_CONTROL (2) | MOD_NOREPEAT (0x4000), VK_R; hwnd=NULL -> bu iş parçacığının kuyruğu
             ok = u32.RegisterHotKey(None, self.HOTKEY_RESET_ID, 0x0001 | 0x0002 | 0x4000, 0x52)
-            if ok:
+            ok_d = u32.RegisterHotKey(None, self.HOTKEY_DASH_ID, 0x0001 | 0x0002 | 0x4000, 0x44)
+            if ok or ok_d:
                 self._hk_filter = _HotkeyFilter()
                 QApplication.instance().installNativeEventFilter(self._hk_filter)
         except Exception:
@@ -5433,6 +5444,37 @@ class HudWindow(QWidget):
                     self._closing_dash = False
             if getattr(self, "_hud_was_visible", True):
                 self.show()
+
+    def _add_dash_settings_menu(self, menu):
+        """Tam ekran pano ayarları: odak (her şeyin üstünde / normal pencere) ve boyut (tam ekran / pencere)."""
+        sub = self._submenu(menu, "⚙️ Tam Ekran Pano Ayarları")
+        on_top = bool(self.settings.value("dash_on_top", True, type=bool))
+        windowed = bool(self.settings.value("dash_windowed", False, type=bool))
+        self._radio_menu(sub, "🎯 Odak", [(True, "📌 Her şeyin üstünde"), (False, "🪟 Normal pencere gibi")],
+                         on_top, self.set_dash_on_top)
+        self._radio_menu(sub, "📐 Boyut", [(False, "🖥️ Tam ekran"), (True, "↔️ Pencere (boyutlandırılabilir)")],
+                         windowed, self.set_dash_windowed)
+
+    def set_dash_on_top(self, on):
+        self.settings.setValue("dash_on_top", bool(on))
+        if self.full_dash is not None:
+            self.full_dash.apply_window_mode()
+
+    def set_dash_windowed(self, on):
+        self.settings.setValue("dash_windowed", bool(on))
+        if self.full_dash is not None:
+            self.full_dash.apply_window_mode()
+
+    def dash_hotkey(self):
+        """AltGr+D: pano kapalıysa aç, arkada kaldıysa öne getir, öndeyse kapat."""
+        d = self.full_dash
+        if d is not None and d.isVisible():
+            if d.isActiveWindow():
+                self.toggle_full_dash(False)
+            else:
+                d.bring_to_front()
+        else:
+            self.toggle_full_dash(True)
 
     def _theme_accent(self, theme):
         """Temanın en son seçilen rengi (her tema kendi rengini hatırlar), yoksa varsayılanı."""
@@ -5628,7 +5670,7 @@ class HudWindow(QWidget):
         from PySide6.QtGui import QIcon, QPixmap
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        icon = QIcon.fromTheme("applications-games")
+        icon = app_icon(self.accent_hex)
         if icon.isNull():
             pm = QPixmap(64, 64)
             pm.fill(QColor(6, 9, 8))
@@ -5916,11 +5958,7 @@ class HudWindow(QWidget):
         act_full = QAction("🖥️ Tam Ekran Panoyu Kapat" if self._dash_visible() else "🖥️ Tam Ekran Pano (Sol Monitör)", self)
         act_full.triggered.connect(lambda: self.toggle_full_dash())
         menu.addAction(act_full)
-        act_iso = QAction("🧊 Pano: 3/4 Görünüm", self)
-        act_iso.setCheckable(True)
-        act_iso.setChecked(bool(self.full_dash is not None and self.full_dash.iso))
-        act_iso.triggered.connect(lambda checked=False: self.full_dash.set_iso(checked) if self.full_dash else None)
-        menu.addAction(act_iso)
+        self._add_dash_settings_menu(menu)
         act_redetect = QAction("🔄 Yeniden Algıla + Ölçümü Sıfırla (AltGr+R)" if IS_WIN
                                else "🔄 Yeniden Algıla + Ölçümü Sıfırla (Ctrl+Alt+R)", self)
         act_redetect.triggered.connect(self.redetect_game)
@@ -7156,62 +7194,117 @@ def gpu_shroud_path(x, y, w, h):
     return sp
 
 
-GPU_ISO_T = 11.0      # ekran kartı kalınlığı (ikon birimi, ~2.5 slot)
+NITRO_W, NITRO_H, NITRO_T = 88.0, 36.0, 14.0     # ~3,3 slot kalınlık
+NITRO_FANS = ((15.5, 1.0), (44.0, -1.0), (72.5, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
+NITRO_FAN_CY, NITRO_FAN_R = 17.0, 12.2
 
 
-def gpu_iso_size():
-    return 88.0 + GPU_ISO_T * ISO_DX, 38.0 + GPU_ISO_T * ISO_DY
+def gpu_nitro_size():
+    return NITRO_W + NITRO_T * ISO_DX, NITRO_H + NITRO_T * ISO_DY
 
 
-def draw_gpu_iso_icon(p, x, y, k, color, fan_angle, draw_front):
-    """Ekran kartı 3/4: kenarı üstünde dik duran kart, kalınlığı arkaya doğru; ön yüz düz ikonla aynı."""
-    oy = GPU_ISO_T * ISO_DY
+def nitro_front_path():
+    """Ön kasa silüeti: düz üst kenar, açılı sağ alt köşe, ortada girintili köşeli alt hat."""
+    W, H = NITRO_W, NITRO_H
+    pts = [(0.0, 0.0), (W, 0.0), (W, H - 8.0), (W - 7.0, H), (52.0, H), (49.5, H - 2.2), (36.5, H - 2.2),
+           (34.0, H), (4.0, H), (0.0, H - 4.0)]
+    path = QPainterPath()
+    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+    path.closeSubpath()
+    return path
+
+
+def draw_gpu_nitro_icon(p, x, y, k, color, fan_angle, phase):
+    """Ekran kartı 3D — Sapphire NITRO+ RX 9070 XT tarzı (x, y sol üst; k ölçek). Kenarı üstünde dik
+    duran kart, kalınlığı sağ-yukarı. Önde köşeli çerçeveli üç fan (ortadaki ters yönde döner) ve
+    aralarında çapraz aksanlar; üst kenarda akan ARGB ışık çubuğu ve NITRO+ logosu; sağ uçta
+    soğutucu kanatçıkları. Çizgi dili ve renkleri diğer ikonlarla aynı."""
+    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
+    W, H, T = NITRO_W, NITRO_H, NITRO_T
+    oy = T * ISO_DY
+    outline = QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    front = nitro_front_path()
     p.save()
     p.translate(x, y)
     p.scale(k, k)
     p.translate(0, oy)
-    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
-    shroud = gpu_shroud_path(0, 0, 88, 38)
-    extrude_paths(p, [shroud], GPU_ISO_T, color)
-    # arka plaka kenarı + PCIe parmakları (altta, derinlik boyunca)
-    p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(QPointF(87.0, 38.0 * 0.28), QPointF(87.0 + GPU_ISO_T * ISO_DX, 38.0 * 0.28 - GPU_ISO_T * ISO_DY))
-    draw_front(p, 0, 0, 88, 38, green, fan_angle)
-    p.restore()
-
-
-CPU_ISO_T = 4.2
-CPU_ISO_DX, CPU_ISO_DY = 0.40, 0.68   # yatık işlemci daha yukarıdan görünsün (basık durmasın)
-
-
-def cpu_iso_size():
-    return 44.0 + 44.0 * CPU_ISO_DX, 44.0 * CPU_ISO_DY + CPU_ISO_T
-
-
-def draw_cpu_iso_icon(p, x, y, k, color, phase, cpu_temp=None, model="", brand="AMD", series="RYZEN"):
-    """İşlemci 3/4: yere yatık duran AM5 işlemci (ön kenarı zemine paralel), alt kart kalınlığıyla."""
-    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
-    xf = QTransform(1.0, 0.0, -CPU_ISO_DX, CPU_ISO_DY, 44.0 * CPU_ISO_DX, -44.0 * CPU_ISO_DY)   # ikon (u, v) -> zemin
-    ch = 4.5
-    sub = QPolygonF([QPointF(ch, 1), QPointF(44 - ch, 1), QPointF(43, ch), QPointF(43, 44 - ch),
-                     QPointF(44 - ch, 43), QPointF(ch, 43), QPointF(1, 44 - ch), QPointF(1, ch)])
+    extrude_paths(p, [front], T, color)
+    # --- sağ uç: soğutucu kanatçıkları ---
+    side = QPolygonF([QPointF(W, 0.0), QPointF(W + T * ISO_DX, -T * ISO_DY),
+                      QPointF(W + T * ISO_DX, H - 8.0 - T * ISO_DY), QPointF(W, H - 8.0)])
+    p.setPen(outline)
+    p.setBrush(c_deep)
+    p.drawPolygon(side)
     p.save()
-    p.translate(x, y)
-    p.scale(k, k)
-    p.translate(0, 44.0 * CPU_ISO_DY)
-    n = 9
-    for i in range(n, 0, -1):     # alt kart kalınlığı (aşağı doğru)
-        p.save()
-        p.translate(0, CPU_ISO_T * i / n)
-        p.setTransform(xf, True)
-        p.setPen(QPen(green, 1.3) if i == n else Qt.PenStyle.NoPen)
-        p.setBrush(c_dark)
-        p.drawPolygon(sub)
-        p.restore()
-    p.save()
-    p.setTransform(xf, True)
-    draw_am5_cpu_icon(p, 0, 0, 1.0, color, phase, cpu_temp, model, brand=brand, series=series)
+    p.setTransform(QTransform(ISO_DX, -ISO_DY, 0.0, 1.0, W, 0.0), True)   # (derinlik, yükseklik) düzlemi
+    p.setPen(QPen(c_mid, 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    fy = 3.0
+    while fy < H - 9.5:
+        p.drawLine(QPointF(2.0, fy), QPointF(T - 2.0, fy))
+        fy += 2.4
     p.restore()
+    # --- üst kenar: ARGB ışık çubuğu + NITRO+ logosu + arka plaka kenarı ---
+    top = QPolygonF([QPointF(0.0, 0.0), QPointF(W, 0.0), QPointF(W + T * ISO_DX, -T * ISO_DY),
+                     QPointF(T * ISO_DX, -T * ISO_DY)])
+    p.setPen(outline)
+    p.setBrush(c_dark)
+    p.drawPolygon(top)
+    p.save()
+    # (genişlik, v) düzlemi; v = 0 arka kenar, v = T ön kenar (yazılar ayna gibi ters çıkmasın)
+    p.setTransform(QTransform(1.0, 0.0, -ISO_DX, ISO_DY, T * ISO_DX, -T * ISO_DY), True)
+    bar = QRectF(3.0, T - 4.2, W - 6.0, 2.6)
+    hl = (phase * 0.3) % 1.0
+    g = QLinearGradient(bar.left(), 0, bar.right(), 0)
+    base = QColor(green)
+    base.setAlpha(70)
+    g.setColorAt(0.0, base)
+    g.setColorAt(max(0.0, hl - 0.18), base)
+    g.setColorAt(hl, QColor(green.red(), green.green(), green.blue(), 230))
+    g.setColorAt(min(1.0, hl + 0.18), base)
+    g.setColorAt(1.0, base)
+    p.setPen(QPen(c_mid, 0.8))
+    p.setBrush(QBrush(g))
+    p.drawRoundedRect(bar, 1.2, 1.2)
+    p.setFont(icon_font(5.6))
+    p.setPen(green)
+    p.drawText(QRectF(6.0, 1.8, 40.0, 7.4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "NITRO+")
+    p.setFont(icon_font(3.2, QFont.Weight.Bold))
+    p.setPen(c_mid)
+    p.drawText(QRectF(46.0, 2.4, W - 52.0, 6.2), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "SAPPHIRE")
+    p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(4.0 + T * 0.0, 1.0), QPointF(W - 2.0, 1.0))          # arka plaka kenarı
+    p.restore()
+    # --- ön yüz ---
+    p.setPen(outline)
+    p.setBrush(c_dark)
+    p.drawPath(front)
+    # çapraz aksanlar (fanların arasında, üstte ve altta)
+    p.setPen(QPen(green, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_blade)
+    for (c0, _d0), (c1, _d1) in zip(NITRO_FANS, NITRO_FANS[1:]):
+        mx = (c0 + c1) / 2.0
+        p.drawPolygon(QPolygonF([QPointF(mx - 0.2, 1.6), QPointF(mx + 2.0, 1.6),
+                                 QPointF(mx + 0.4, 6.4), QPointF(mx - 1.8, 6.4)]))
+        p.drawPolygon(QPolygonF([QPointF(mx - 0.4, 27.6), QPointF(mx + 1.8, 27.6),
+                                 QPointF(mx + 0.2, 32.0), QPointF(mx - 2.0, 32.0)]))
+    # fanlar: köşeli (sekizgen) çerçeve + halkalı pervane
+    R = NITRO_FAN_R
+    for fcx, fdir in NITRO_FANS:
+        ring = QPolygonF([QPointF(fcx + (R + 1.6) * math.cos(math.radians(22.5 + 45 * i)),
+                                  NITRO_FAN_CY + (R + 1.6) * math.sin(math.radians(22.5 + 45 * i))) for i in range(8)])
+        p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(c_deep)
+        p.drawPolygon(ring)
+        draw_fan_rotor(p, fcx, NITRO_FAN_CY, R, fan_angle, color, 9, fdir)
+        p.setPen(QPen(c_mid, 0.9))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(QPointF(fcx, NITRO_FAN_CY), R * 0.89, R * 0.89)    # kanat uçlarını bağlayan halka
+    # alt şeritte yazılar
+    p.setFont(icon_font(3.0, QFont.Weight.Bold))
+    p.setPen(c_mid)
+    p.drawText(QRectF(5.0, 30.4, 27.0, 4.6), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SAPPHIRE")
+    p.setPen(green)
+    p.drawText(QRectF(54.0, 30.4, 26.0, 4.6), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "NITRO+")
     p.restore()
 
 
@@ -7247,6 +7340,122 @@ def draw_ram_iso_icon(p, x, y, k, color, pct, phase, n=2):
         draw_ddr5_stick_icon(p, 0, 0, 1.0, color, pct, phase, i)
         p.restore()
     p.restore()
+
+
+def draw_app_icon(p, size, accent="#40ff70"):
+    """Raven Watch uygulama ikonu (size x size): koyu yuvarlak kare, vurgu renkli 3/4 gösterge yayı ve
+    içinde sağa bakan kuzgun başı; gözü vurgu renginde parlar."""
+    acc = QColor(accent)
+    if not acc.isValid():
+        acc = QColor(64, 255, 112)
+    s = float(size)
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    p.scale(s / 100.0, s / 100.0)
+    bg = QLinearGradient(0, 0, 0, 100)
+    bg.setColorAt(0.0, QColor(22, 28, 26))
+    bg.setColorAt(1.0, QColor(6, 9, 8))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(bg))
+    p.drawRoundedRect(QRectF(2, 2, 96, 96), 22, 22)
+    # gösterge yayı: koyu iz + vurgu (yük göstergesi gibi %75 dolu)
+    arc = QRectF(13, 13, 74, 74)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(QColor(acc.red() // 5, acc.green() // 5, acc.blue() // 5), 7.5,
+                  Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawArc(arc, 225 * 16, -270 * 16)
+    p.setPen(QPen(acc, 7.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawArc(arc, 225 * 16, -200 * 16)
+    # kuzgun başı (sağa bakar): tepe, alın, kalın gaga, boğaz tüyleri
+    head = QPainterPath(QPointF(31, 82))
+    head.cubicTo(QPointF(24, 68), QPointF(23, 52), QPointF(30, 43))
+    head.cubicTo(QPointF(36, 35), QPointF(46, 31), QPointF(55, 33))
+    head.cubicTo(QPointF(62, 35), QPointF(66, 38), QPointF(70, 40))
+    head.lineTo(QPointF(89, 50))                     # uzun, kalın gaga (alından düz iner)
+    head.cubicTo(QPointF(80, 53), QPointF(71, 56), QPointF(63, 57))
+    head.lineTo(QPointF(60, 63))                     # dağınık boğaz tüyleri
+    head.lineTo(QPointF(55, 61))
+    head.lineTo(QPointF(56, 68))
+    head.lineTo(QPointF(51, 66))
+    head.lineTo(QPointF(51, 73))
+    head.cubicTo(QPointF(48, 76), QPointF(48, 80), QPointF(49, 82))
+    head.closeSubpath()
+    p.setPen(QPen(acc, 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(QColor(10, 13, 12))
+    p.drawPath(head)
+    beak = QPainterPath(QPointF(64, 37.5))                 # dolu, kalın kuzgun gagası
+    beak.cubicTo(QPointF(72, 41), QPointF(82, 45), QPointF(89, 50))
+    beak.cubicTo(QPointF(80, 53), QPointF(71, 56), QPointF(63, 57.5))
+    beak.cubicTo(QPointF(60, 51), QPointF(60, 43), QPointF(64, 37.5))
+    beak.closeSubpath()
+    p.setPen(QPen(acc, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(acc)
+    p.drawPath(beak)
+    p.setPen(QPen(QColor(10, 13, 12), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(64, 49), QPointF(84, 50.6))            # gaga ağız çizgisi
+    glow = QRadialGradient(QPointF(51, 43), 8)
+    ga = QColor(acc)
+    ga.setAlpha(150)
+    glow.setColorAt(0.0, ga)
+    glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QBrush(glow))
+    p.drawEllipse(QPointF(51, 43), 8, 8)
+    p.setBrush(acc)
+    p.drawEllipse(QPointF(51, 43), 3.4, 3.4)
+    p.restore()
+
+
+def app_icon_image(size, accent="#40ff70"):
+    from PySide6.QtGui import QImage
+    img = QImage(int(size), int(size), QImage.Format.Format_ARGB32_Premultiplied)
+    img.fill(QColor(0, 0, 0, 0))
+    qp = QPainter(img)
+    draw_app_icon(qp, size, accent)
+    qp.end()
+    return img
+
+
+def app_icon(accent="#40ff70"):
+    from PySide6.QtGui import QIcon, QPixmap
+    ic = QIcon()
+    for sz in (16, 20, 24, 32, 40, 48, 64, 128, 256):
+        ic.addPixmap(QPixmap.fromImage(app_icon_image(sz, accent)))
+    return ic
+
+
+APP_ICON_ICO = os.path.join(DATA_DIR, "ravenwatch.ico")
+APP_ICON_PNG = os.path.join(DATA_DIR, "ravenwatch.png")
+
+
+def write_app_icon_files(accent="#40ff70"):
+    """Kısayollar, tepsi simgesi ve Linux .desktop için ikon dosyaları: çok boyutlu .ico + 256 px .png."""
+    import struct
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        blobs = []
+        for sz in (16, 24, 32, 48, 64, 256):
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(QIODevice.OpenModeFlag.WriteOnly)
+            app_icon_image(sz, accent).save(buf, "PNG")
+            buf.close()
+            blobs.append((sz, bytes(ba.data())))
+        head = struct.pack("<HHH", 0, 1, len(blobs))
+        off = 6 + 16 * len(blobs)
+        dirs, data = b"", b""
+        for sz, b in blobs:
+            dirs += struct.pack("<BBBBHHII", sz % 256, sz % 256, 0, 0, 1, 32, len(b), off + len(data))
+            data += b
+        tmp = APP_ICON_ICO + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(head + dirs + data)
+        os.replace(tmp, APP_ICON_ICO)
+        app_icon_image(256, accent).save(APP_ICON_PNG, "PNG")
+        return True
+    except Exception:
+        return False
 
 
 def draw_refresh_icon(p, cx, cy, r, color, angle=0.0, hover=False):
@@ -7383,6 +7592,122 @@ def draw_ddr5_stick_icon(p, x, y, k, color, pct, phase, idx=0):
     p.restore()
 
 
+def _psutil_mod():
+    try:
+        import psutil
+        return psutil
+    except Exception:
+        return None
+
+
+def focus_process_window(pids):
+    """Programın görünür ana penceresini öne getir (simge durumundaysa geri yükle)."""
+    pids = set(int(x) for x in (pids or []))
+    if not pids:
+        return False
+    if IS_WIN:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            u32 = ctypes.windll.user32
+            found = []
+            PROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+            def _cb(hwnd, _lp):
+                if not u32.IsWindowVisible(hwnd) or u32.GetWindow(hwnd, 4) or u32.GetWindowTextLengthW(hwnd) <= 0:
+                    return True                       # 4 = GW_OWNER: sahipli (açılır) pencereleri atla
+                pid = wintypes.DWORD()
+                u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                if pid.value in pids:
+                    found.append(hwnd)
+                    return False
+                return True
+            cb = PROC(_cb)
+            u32.EnumWindows(cb, 0)
+            if not found:
+                return False
+            hwnd = found[0]
+            if u32.IsIconic(hwnd):
+                u32.ShowWindow(hwnd, 9)                # SW_RESTORE
+            u32.SetForegroundWindow(hwnd)
+            return True
+        except Exception:
+            return False
+    if shutil_which("wmctrl"):
+        import subprocess
+        try:
+            out = subprocess.run(["wmctrl", "-lp"], capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                parts = line.split(None, 4)
+                if len(parts) >= 3 and parts[2].isdigit() and int(parts[2]) in pids:
+                    subprocess.run(["wmctrl", "-i", "-a", parts[0]], timeout=3)
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def open_process_location(pids):
+    ps = _psutil_mod()
+    if ps is None:
+        return False
+    import subprocess
+    for pid in pids or []:
+        try:
+            exe = ps.Process(int(pid)).exe()
+        except Exception:
+            continue
+        if not exe or not os.path.exists(exe):
+            continue
+        try:
+            if IS_WIN:
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(exe)])
+            else:
+                subprocess.Popen(["xdg-open", os.path.dirname(exe)])
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def system_monitor_command():
+    if IS_WIN:
+        return ["taskmgr.exe"]
+    for cmd in ("plasma-systemmonitor", "gnome-system-monitor", "ksysguard", "mate-system-monitor"):
+        if shutil_which(cmd):
+            return [cmd]
+    return None
+
+
+def terminate_processes(pids):
+    """Süreçleri önce nazikçe kapat, 3 sn içinde kapanmayanı zorla sonlandır. (kapanan, kapanamayan)."""
+    ps = _psutil_mod()
+    if ps is None:
+        return 0, len(pids or [])
+    own = {os.getpid(), os.getppid()}
+    procs, failed = [], 0
+    for pid in pids or []:
+        if int(pid) in own:
+            continue
+        try:
+            pr = ps.Process(int(pid))
+            pr.terminate()
+            procs.append(pr)
+        except ps.NoSuchProcess:
+            continue
+        except Exception:
+            failed += 1
+    _gone, alive = ps.wait_procs(procs, timeout=3) if procs else ([], [])
+    for pr in alive:
+        try:
+            pr.kill()
+        except ps.NoSuchProcess:
+            pass
+        except Exception:
+            failed += 1
+    return len(procs) - failed if len(procs) >= failed else 0, failed
+
+
 class TopAppsSampler:
     """Tam ekran pano açıkken arka planda 3 sn'de bir uygulama bazlı CPU %, GPU % ve RAM ölçer
     (pc_izleyici.ResourceSampler: Windows'ta PDH, Linux'ta /proc + amdgpu/nvidia fdinfo)."""
@@ -7430,15 +7755,19 @@ class TopAppsSampler:
                 time.sleep(0.2)
 
     def rows(self, total_ram_mb, n=8):
-        """Anlık en çok kaynak kullanan programlar: (ad, cpu %, gpu %, ram %), toplam yüke göre sıralı."""
+        """Anlık en çok kaynak kullanan programlar: (ad, cpu %, gpu %, ram %, pid'ler), toplam yüke göre sıralı."""
         with self.lock:
             items = list(self.data.items())
         out = []
         for name, v in items:
             ram_pct = v.get("ram_mb", 0.0) / max(1.0, total_ram_mb) * 100.0
-            out.append((name, v.get("cpu_pct", 0.0), v.get("gpu_pct", 0.0), ram_pct))
+            out.append((name, v.get("cpu_pct", 0.0), v.get("gpu_pct", 0.0), ram_pct, list(v.get("pids", []))))
         out.sort(key=lambda r: r[1] + r[2] + r[3], reverse=True)
         return out[:n]
+
+    def forget(self, name):
+        with self.lock:
+            self.data.pop(name, None)
 
     def top(self, key, n=3):
         with self.lock:
@@ -7450,7 +7779,8 @@ class TopAppsSampler:
 class FullscreenDash(QWidget):
     """Sol monitörü kaplayan tam ekran izleme panosu. Veriyi HUD'un telemetrisinden alır,
     son 5 dakikayı kendi geçmişinde tutar; aktif tema ve vurgu rengiyle çizilir.
-    Esc / F11 / çift tık: kapat · sağ tık: HUD menüsü."""
+    Esc / çift tık: kapat · F11: tam ekran / pencere · sağ tık: HUD menüsü (programın üstünde: görev menüsü).
+    Görev çubuğunda görünmez (Tool penceresi); 'Her şeyin üstünde' ya da 'Normal pencere' olarak çalışır."""
 
     BASE_W, BASE_H = 1920.0, 1080.0
     HIST_SEC = 300          # grafik penceresi (sn)
@@ -7460,7 +7790,15 @@ class FullscreenDash(QWidget):
         super().__init__(None)
         self.hud = hud
         self.setWindowTitle("Raven Watch — Tam Ekran Pano")
-        self.setWindowFlags(Qt.WindowType.Window | Qt.WindowType.FramelessWindowHint)
+        try:
+            self.setWindowIcon(app_icon(hud.accent_hex))
+        except Exception:
+            pass
+        self._windowed_now = False
+        self._note = ("", 0.0)
+        self._menu_row = None
+        self._app_rows = []
+        self._apply_flags()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
         self._glass = False
@@ -7479,16 +7817,12 @@ class FullscreenDash(QWidget):
         self.fan_angle = 0.0
         self._xf = (0.0, 0.0, 1.0)          # (ofset x, ofset y, ölçek) — mantıksal 1920x1080 -> pencere
         self.ART_RECTS = (QRectF(1822, 50, 48, 48),      # yenile düğmesi (dönerken)
-                          QRectF(836, 190, 290, 120),    # GPU kartı görseli
+                          QRectF(836, 186, 300, 130),    # GPU kartı görseli
                           QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
                           QRectF(1116, 728, 236, 180),   # RAM modülleri
                           QRectF(836, 724, 244, 140))    # PSU
         self.top_apps = TopAppsSampler()
         self.psu_fan_angle = 0.0
-        try:
-            self.iso = bool(hud.settings.value("dash_iso", False, type=bool))
-        except Exception:
-            self.iso = False
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(40)
         self.anim_timer.timeout.connect(self._on_anim)
@@ -7500,15 +7834,79 @@ class FullscreenDash(QWidget):
             return None
         return min(screens, key=lambda s: s.geometry().x())   # en soldaki monitör
 
+    def _pref(self, key, default):
+        try:
+            return bool(self.hud.settings.value(key, default, type=bool))
+        except Exception:
+            return default
+
+    @property
+    def on_top(self):
+        return self._pref("dash_on_top", True)
+
+    @property
+    def windowed(self):
+        return self._pref("dash_windowed", False)
+
+    def _apply_flags(self):
+        # Tool: görev çubuğunda ve Alt+Tab'da görünmez (AltGr+D ya da HUD menüsüyle öne gelir)
+        flags = Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+        if self.on_top:
+            flags |= Qt.WindowType.WindowStaysOnTopHint
+        self.setWindowFlags(flags)
+
+    def _save_geom(self):
+        if self._windowed_now and "--snapshot" not in sys.argv:
+            try:
+                self.hud.settings.setValue("dash_geom", self.saveGeometry())
+            except Exception:
+                pass
+
+    def apply_window_mode(self):
+        """Odak / boyut ayarı değişince pencereyi yeni bayraklarla yeniden aç."""
+        vis = self.isVisible()
+        if vis:
+            self._save_geom()
+        self._apply_flags()
+        if vis:
+            self.open_on_left()
+
     def open_on_left(self):
         scr = self.target_screen()
-        if scr is not None:
-            self.setGeometry(scr.geometry())
-            if self.windowHandle() is not None:
-                self.windowHandle().setScreen(scr)
-        self.showFullScreen()
+        if self.windowed:
+            restored = False
+            geo = self.hud.settings.value("dash_geom", None)
+            if geo is not None:
+                try:
+                    restored = bool(self.restoreGeometry(geo))
+                except Exception:
+                    restored = False
+            if not restored and scr is not None:
+                ag = scr.availableGeometry()
+                w = int(ag.width() * 0.62)
+                h = int(w * 9 / 16)
+                self.setGeometry(ag.x() + (ag.width() - w) // 2, ag.y() + (ag.height() - h) // 2, w, h)
+            self.showNormal()
+            self._windowed_now = True
+        else:
+            if scr is not None:
+                self.setGeometry(scr.geometry())
+                if self.windowHandle() is not None:
+                    self.windowHandle().setScreen(scr)
+            self.showFullScreen()
+            self._windowed_now = False
         self.raise_()
         self.activateWindow()
+
+    def bring_to_front(self):
+        self.raise_()
+        self.activateWindow()
+        if IS_WIN:
+            try:
+                import ctypes
+                ctypes.windll.user32.SetForegroundWindow(int(self.winId()))
+            except Exception:
+                pass
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -7517,6 +7915,7 @@ class FullscreenDash(QWidget):
         self.top_apps.start()
 
     def hideEvent(self, e):
+        self._save_geom()
         self.anim_timer.stop()
         self.top_apps.stop()
         super().hideEvent(e)
@@ -7539,8 +7938,11 @@ class FullscreenDash(QWidget):
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() in (Qt.Key.Key_Escape, Qt.Key.Key_F11):
+        if e.key() == Qt.Key.Key_Escape:
             self.hud.toggle_full_dash(False)
+            return
+        if e.key() == Qt.Key.Key_F11:
+            self.hud.set_dash_windowed(not self.windowed)
             return
         super().keyPressEvent(e)
 
@@ -7548,55 +7950,158 @@ class FullscreenDash(QWidget):
         ox, oy, sc = self._xf
         return QPointF((pos.x() - ox) / sc, (pos.y() - oy) / sc)
 
-    def set_iso(self, on):
-        """3/4 görünüm: ekran kartı, işlemci, RAM (ve her zaman güç kaynağı) zemine oturan 3/4 çizim."""
-        self.iso = bool(on)
-        if "--snapshot" not in sys.argv:
-            try:
-                self.hud.settings.setValue("dash_iso", self.iso)
-            except Exception:
-                pass
-        self.update()
+    RESIZE_EDGE = 8
+
+    def _edges_at(self, pos):
+        """Pencere modunda kenar / köşe tutamaçları (çerçevesiz pencereyi boyutlandırmak için)."""
+        if not self._windowed_now:
+            return []
+        x, y, w, h, m = pos.x(), pos.y(), self.width(), self.height(), self.RESIZE_EDGE
+        edges = []
+        if x < m:
+            edges.append(Qt.Edge.LeftEdge)
+        elif x > w - m:
+            edges.append(Qt.Edge.RightEdge)
+        if y < m:
+            edges.append(Qt.Edge.TopEdge)
+        elif y > h - m:
+            edges.append(Qt.Edge.BottomEdge)
+        return edges
+
+    @staticmethod
+    def _edge_cursor(edges):
+        es = set(edges)
+        if not es:
+            return Qt.CursorShape.ArrowCursor
+        if es in ({Qt.Edge.LeftEdge, Qt.Edge.TopEdge}, {Qt.Edge.RightEdge, Qt.Edge.BottomEdge}):
+            return Qt.CursorShape.SizeFDiagCursor
+        if len(es) == 2:
+            return Qt.CursorShape.SizeBDiagCursor
+        if es & {Qt.Edge.LeftEdge, Qt.Edge.RightEdge}:
+            return Qt.CursorShape.SizeHorCursor
+        return Qt.CursorShape.SizeVerCursor
+
+    def _on_button(self, lp):
+        for b in (getattr(self, "_refresh_btn", None), getattr(self, "_mode_btn", None)):
+            if b is not None and b.contains(lp):
+                return True
+        return False
 
     def mousePressEvent(self, e):
         lp = self._logical(e.position())
-        btn = getattr(self, "_refresh_btn", None)
-        if e.button() == Qt.MouseButton.LeftButton and btn is not None and btn.contains(lp):
-            self.hud.redetect_game()
-            e.accept()
-            return
-        ib = getattr(self, "_iso_btn", None)
-        if e.button() == Qt.MouseButton.LeftButton and ib is not None and ib.contains(lp):
-            self.set_iso(not self.iso)
-            e.accept()
-            return
+        if e.button() == Qt.MouseButton.LeftButton:
+            btn = getattr(self, "_refresh_btn", None)
+            if btn is not None and btn.contains(lp):
+                self.hud.redetect_game()
+                e.accept()
+                return
+            mb = getattr(self, "_mode_btn", None)
+            if mb is not None and mb.contains(lp):
+                self.hud.set_dash_windowed(not self.windowed)
+                e.accept()
+                return
+            wh = self.windowHandle()
+            edges = self._edges_at(e.position())
+            if edges and wh is not None:
+                es = edges[0]
+                for ed in edges[1:]:
+                    es = es | ed
+                wh.startSystemResize(es)
+                e.accept()
+                return
+            if self._windowed_now and wh is not None and lp.y() < 124:   # başlık kartından sürükle
+                wh.startSystemMove()
+                e.accept()
+                return
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
-        btn = getattr(self, "_refresh_btn", None)
-        ib = getattr(self, "_iso_btn", None)
         lp = self._logical(e.position())
-        hov = bool(btn is not None and btn.contains(lp))
-        ihov = bool(ib is not None and ib.contains(lp))
-        if ihov != getattr(self, "_iso_hover", False):
-            self._iso_hover = ihov
-            self.setCursor(Qt.CursorShape.PointingHandCursor if (hov or ihov) else Qt.CursorShape.ArrowCursor)
+        hov = bool(getattr(self, "_refresh_btn", None) is not None and self._refresh_btn.contains(lp))
+        mhov = bool(getattr(self, "_mode_btn", None) is not None and self._mode_btn.contains(lp))
+        if (hov, mhov) != (getattr(self, "_refresh_hover", False), getattr(self, "_mode_hover", False)):
+            self._refresh_hover, self._mode_hover = hov, mhov
             self.update()
-        if hov != getattr(self, "_refresh_hover", False):
-            self._refresh_hover = hov
-            self.setCursor(Qt.CursorShape.PointingHandCursor if hov else Qt.CursorShape.ArrowCursor)
-            self.update()
+        edges = self._edges_at(e.position())
+        if hov or mhov:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(self._edge_cursor(edges))
         super().mouseMoveEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        lp = self._logical(e.position())
-        for b in (getattr(self, "_refresh_btn", None), getattr(self, "_iso_btn", None)):
-            if b is not None and b.contains(lp):
-                return
+        if self._on_button(self._logical(e.position())):
+            return
         self.hud.toggle_full_dash(False)
 
     def contextMenuEvent(self, e):
+        lp = self._logical(QPointF(e.pos()))
+        for rect, name, pids in self._app_rows:
+            if rect.contains(lp):
+                self._app_menu(name, pids, e.globalPos())
+                return
         self.hud._build_context_menu().exec(e.globalPos())
+
+    def note(self, text, sec=5.0):
+        self._note = (text, time.monotonic() + sec)
+        self.update()
+
+    def _app_menu(self, name, pids, gpos):
+        """En çok kullananlar listesinde programa sağ tık: pencereye geç, dosya konumu, görev yöneticisi, sonlandır."""
+        pids = [int(x) for x in (pids or []) if int(x) not in (os.getpid(), os.getppid())]
+        menu = QMenu(self)
+        menu.setStyleSheet(build_menu_style(self.hud.theme, self.hud.accent_hex))
+        head = menu.addAction(f"{name}  ·  {len(pids)} süreç")
+        head.setEnabled(False)
+        menu.addSeparator()
+        a_go = menu.addAction("🪟 Pencereye Geç")
+        a_go.setEnabled(bool(pids) and (IS_WIN or bool(shutil_which("wmctrl"))))
+        a_loc = menu.addAction("📂 Dosya Konumunu Aç")
+        a_loc.setEnabled(bool(pids))
+        mon = system_monitor_command()
+        a_tm = menu.addAction("📋 Görev Yöneticisi'ni Aç" if IS_WIN else "📋 Sistem İzleyicisi'ni Aç")
+        a_tm.setEnabled(mon is not None)
+        menu.addSeparator()
+        a_kill = menu.addAction("⛔ Görevi Sonlandır")
+        a_kill.setEnabled(bool(pids))
+        self._menu_row = name
+        self.update()
+        act = menu.exec(gpos)
+        self._menu_row = None
+        self.update()
+        if act is None:
+            return
+        if act is a_go:
+            if not focus_process_window(pids):
+                self.note(f"{name}: görünür bir penceresi yok")
+            elif self.on_top and not self._windowed_now:
+                self.note(f"{name} öne getirildi (pano üstte; Esc ile kapatabilirsin)")
+        elif act is a_loc:
+            if not open_process_location(pids):
+                self.note(f"{name}: dosya konumu okunamadı")
+        elif act is a_tm and mon:
+            import subprocess
+            try:
+                subprocess.Popen(mon, **(_hidden() if IS_WIN else {}))
+            except Exception:
+                self.note("Görev yöneticisi açılamadı")
+        elif act is a_kill:
+            from PySide6.QtWidgets import QMessageBox
+            box = QMessageBox(QMessageBox.Icon.Warning, "Görevi Sonlandır",
+                              f"<b>{name}</b> ({len(pids)} süreç) kapatılsın mı?<br>"
+                              "Kaydedilmemiş veriler kaybolabilir.",
+                              QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, self)
+            box.setDefaultButton(QMessageBox.StandardButton.No)
+            box.button(QMessageBox.StandardButton.Yes).setText("Sonlandır")
+            box.button(QMessageBox.StandardButton.No).setText("Vazgeç")
+            if box.exec() != QMessageBox.StandardButton.Yes:
+                return
+            closed, failed = terminate_processes(pids)
+            self.top_apps.forget(name)
+            if failed:
+                self.note(f"⚠ {name}: {failed} süreç kapatılamadı (yetki ya da sistem süreci)")
+            else:
+                self.note(f"✓ {name} sonlandırıldı ({closed} süreç)")
 
     def closeEvent(self, e):
         if getattr(self.hud, "full_dash", None) is self and not getattr(self.hud, "_closing_dash", False):
@@ -7925,11 +8430,20 @@ class FullscreenDash(QWidget):
         p.setPen(QPen(self.c_grid, 1))
         p.drawLine(QPointF(r.x() + 24, hy + 24), QPointF(r.right() - 24, hy + 24))
         rows = self.top_apps.rows(total_ram_mb, 8)
+        self._app_rows = []
         if not rows:
             self._text(p, QRectF(r.x() + 24, hy + 40, r.width() - 48, 24), "ölçülüyor…", 12, self.c_dim,
                        Qt.AlignmentFlag.AlignCenter, QFont.Weight.DemiBold)
-        for i, (name, cpu_v, gpu_v, ram_v) in enumerate(rows):
+        for i, (name, cpu_v, gpu_v, ram_v, pids) in enumerate(rows):
             yy = hy + 32 + i * 28
+            row_r = QRectF(r.x() + 14, yy - 3, r.width() - 28, 28)
+            self._app_rows.append((row_r, name, pids))
+            if self._menu_row == name:
+                hl = QColor(acc)
+                hl.setAlpha(40)
+                p.setPen(QPen(QColor(acc.red(), acc.green(), acc.blue(), 110), 1))
+                p.setBrush(hl)
+                p.drawRoundedRect(row_r, 7, 7)
             p.setFont(self._font(12, QFont.Weight.Bold))
             nm = p.fontMetrics().elidedText(str(name), Qt.TextElideMode.ElideRight, 124)
             self._text(p, QRectF(r.x() + 24, yy, 128, 20), nm, 12, self.c_text, weight=QFont.Weight.Bold)
@@ -8005,8 +8519,13 @@ class FullscreenDash(QWidget):
         self._row(p, r.x() + 24, r.y() + 274, r.width() - 48, "Açık kalma", fmt_clock_timer(read_system_uptime()))
 
         # alt bilgi
-        hint = "Esc · F11 · çift tık: kapat   ·   sağ tık: menü"
-        self._text(p, QRectF(28, 1020, 900, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
+        note, note_until = self._note
+        if note and note_until > time.monotonic():
+            self._text(p, QRectF(28, 1020, 900, 40), note, 12, acc, weight=QFont.Weight.Bold)
+        else:
+            hint = ("Esc · çift tık: kapat   ·   F11: tam ekran / pencere   ·   sağ tık: menü"
+                    "   ·   programa sağ tık: görev" + ("   ·   AltGr+D: pano" if IS_WIN else ""))
+            self._text(p, QRectF(28, 1020, 900, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
         if hud.sync is not None:
             try:
                 st = hud.sync.status_text()
@@ -8019,7 +8538,7 @@ class FullscreenDash(QWidget):
 
     # --- donanım görselleri (mini animasyonlu) -------------------------------------------
     def _draw_gpu_art(self, p, cx, top, acc, load):
-        """Küçük HUD'daki üç fanlı ekran kartı, büyütülmüş; fanlar RPM'e göre döner, altında yük ışıması."""
+        """3D ekran kartı (Sapphire NITRO+ RX 9070 XT tarzı); fanlar RPM'e göre döner, altında yük ışıması."""
         k = 2.45
         w, h = 88 * k, 38 * k
         glow = QRadialGradient(QPointF(cx, top + h * 0.55), w * 0.55)
@@ -8031,18 +8550,11 @@ class FullscreenDash(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(glow))
         p.drawEllipse(QPointF(cx, top + h * 0.55), w * 0.55, h * 0.75)
-        if self.iso:
-            k = 2.2
-            gw, gh = gpu_iso_size()
-            x0 = cx - gw * k / 2
-            draw_ground(p, x0 - 14, x0 + gw * k + 14, top + gh * k + 1, acc, gw * k * 0.9)
-            draw_gpu_iso_icon(p, x0, top, k, acc, self.fan_angle, self.hud._draw_gpu_3fan_icon)
-            return
-        p.save()
-        p.translate(cx - w / 2, top)
-        p.scale(k, k)
-        self.hud._draw_gpu_3fan_icon(p, 0, 0, 88, 38, acc, self.fan_angle)
-        p.restore()
+        k = 2.2
+        gw, gh = gpu_nitro_size()
+        x0 = cx - gw * k / 2
+        draw_ground(p, x0 - 14, x0 + gw * k + 14, top + gh * k + 1, acc, gw * k * 0.9)
+        draw_gpu_nitro_icon(p, x0, top, k, acc, self.fan_angle, self.phase)
 
     def _glow(self, p, cx, cy, rx, ry, color, strength):
         glow = QRadialGradient(QPointF(cx, cy), max(rx, ry))
@@ -8059,13 +8571,6 @@ class FullscreenDash(QWidget):
         self._glow(p, cx, cy, size * 0.9, size * 0.62, acc,
                    (0.2 + 0.8 * load) * (0.8 + 0.2 * math.sin(self.phase * (2.0 + load * 4.0))))
         brand, series, model, _lbl = cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))
-        if self.iso:
-            k = 2.6
-            cw, chh = cpu_iso_size()
-            x0, y0 = cx - cw * k / 2, cy - chh * k / 2 + 4
-            draw_ground(p, x0 - 10, x0 + cw * k + 10, y0 + chh * k + 1, acc, cw * k * 0.9)
-            draw_cpu_iso_icon(p, x0, y0, k, acc, self.phase, t.cpu_temp, model, brand, series)
-            return
         draw_am5_cpu_icon(p, cx - size / 2, cy - size / 2, size / 44.0, acc, self.phase,
                           t.cpu_temp, model, brand=brand, series=series)
 
@@ -8074,16 +8579,11 @@ class FullscreenDash(QWidget):
         k = area.width() / 88.0
         self._glow(p, area.center().x(), area.center().y(), area.width() * 0.55, area.height() * 0.6,
                    acc, 0.15 + 0.6 * pct / 100.0)
-        if self.iso:
-            rw, rh = ram_iso_size(2)
-            k = area.width() / rw
-            y0 = area.y() + (area.height() - rh * k) / 2 - 6
-            draw_ground(p, area.x() - 6, area.right() + 6, y0 + rh * k + 1, acc, area.width() * 0.9)
-            draw_ram_iso_icon(p, area.x(), y0, k, acc, pct, self.phase, 2)
-            return
-        gap_u = (area.height() / k - 2 * 22.0)
-        for i in range(2):
-            draw_ddr5_stick_icon(p, area.x(), area.y() + i * (22.0 + gap_u) * k, k, acc, pct, self.phase, i)
+        rw, rh = ram_iso_size(2)
+        k = area.width() / rw
+        y0 = area.y() + (area.height() - rh * k) / 2 - 6
+        draw_ground(p, area.x() - 6, area.right() + 6, y0 + rh * k + 1, acc, area.width() * 0.9)
+        draw_ram_iso_icon(p, area.x(), y0, k, acc, pct, self.phase, 2)
 
     def _draw_header(self, p, t):
         import datetime
@@ -8106,32 +8606,43 @@ class FullscreenDash(QWidget):
         self._text(p, QRectF(x0 + adv + 4, 44, adv_s + 10, 44), now.strftime(":%S"), 20, acc)
         self._text(p, QRectF(560, 88, 800, 28), f"{TR_DAYS[now.weekday()]}  ·  {now.day} {TR_MONTHS[now.month - 1]} {now.year}",
                    13, dim, Qt.AlignmentFlag.AlignCenter, QFont.Weight.Bold)
-        # sağ uçta araç grubu: ince ayraç | 3/4 görünüm | oyunu yeniden algıla
+        # sağ uçta araç grubu: ince ayraç | pencere / tam ekran | oyunu yeniden algıla
         p.setPen(QPen(self.c_grid, 1))
-        p.drawLine(QPointF(1748, 42), QPointF(1748, 106))
-        self._iso_btn = QRectF(1764, 56, 52, 36)
-        ib = self._iso_btn
-        on = self.iso
+        p.drawLine(QPointF(1760, 42), QPointF(1760, 106))
+        self._mode_btn = QRectF(1776, 56, 36, 36)
+        mb = self._mode_btn
+        mhov = getattr(self, "_mode_hover", False)
         _g, c_mid, c_dark, c_deep, c_blade = icon_palette(acc)
-        p.setPen(QPen(acc if (on or getattr(self, "_iso_hover", False)) else c_mid, 1.3))
-        p.setBrush(c_blade if on else c_deep)
-        p.drawRoundedRect(ib, 10, 10)
-        self._text(p, ib, "3/4", 13, acc if on else dim, Qt.AlignmentFlag.AlignCenter)
+        p.setPen(QPen(acc if mhov else c_mid, 1.3))
+        p.setBrush(c_blade if mhov else c_deep)
+        p.drawEllipse(mb.center(), 18, 18)
+        p.setPen(QPen(acc, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        mc = mb.center()
+        if self._windowed_now:          # tam ekrana geç: dört köşe oku
+            for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+                cx0, cy0 = mc.x() + sx * 8.5, mc.y() + sy * 8.5
+                p.drawLine(QPointF(cx0, cy0), QPointF(cx0 - sx * 4.5, cy0))
+                p.drawLine(QPointF(cx0, cy0), QPointF(cx0, cy0 - sy * 4.5))
+        else:                           # pencereye geç: üst üste iki pencere
+            p.drawRoundedRect(QRectF(mc.x() - 5.5, mc.y() - 8.5, 13, 10), 2, 2)
+            p.setBrush(c_deep)
+            p.drawRoundedRect(QRectF(mc.x() - 8.5, mc.y() - 3.5, 13, 10), 2, 2)
         self._refresh_btn = QRectF(1828, 56, 36, 36)
         draw_refresh_icon(p, 1846, 74, 18, acc, self.hud._refresh_spin_angle(), getattr(self, "_refresh_hover", False))
         # oyun / oturum (araç grubunun solunda)
-        right = QRectF(1176, 34, 556, 40)
+        right = QRectF(1176, 34, 568, 40)
         if t.game_name:
             sess, total = self._game_times(t)
             state = "DURAKLATILDI" if t.fps is None else "OYNANIYOR"
             self._text(p, right, t.game_name[:34], 22, white, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            self._text(p, QRectF(1176, 76, 556, 30),
+            self._text(p, QRectF(1176, 76, 568, 30),
                        f"{state}  ·  Oturum {fmt_clock_timer(sess)}  ·  Toplam {fmt_duration(total)}", 13, acc,
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         else:
             self._text(p, right, "Oyun açık değil", 20, dim, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
                        QFont.Weight.Bold)
-            self._text(p, QRectF(1176, 76, 556, 30), "Oyun başlayınca otomatik algılanır", 13, acc,
+            self._text(p, QRectF(1176, 76, 568, 30), "Oyun başlayınca otomatik algılanır", 13, acc,
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
 
@@ -8416,6 +8927,7 @@ def _run_dashboard_only():
     Kapatılınca süreç sonlanır ve PySide6 belleği tamamen işletim sistemine iade edilir."""
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(True)
+    app.setWindowIcon(app_icon())
     cfg = load_machine_config()
     os.makedirs(MANGOHUD_DIR, exist_ok=True)
     store = SessionStore(cfg["kimlik"])
@@ -8443,6 +8955,8 @@ def _run_dashboard_only():
 
 
 def main():
+    if "--write-icon" in sys.argv:          # kurulum: kısayol / .desktop / tepsi ikonu dosyaları
+        sys.exit(0 if write_app_icon_files() else 1)
     if "--tani" in sys.argv:
         run_diagnostics()
         return
@@ -8469,6 +8983,9 @@ def main():
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)  # geçmiş penceresini kapatmak paneli kapatmasın
+    app.setWindowIcon(app_icon())
+    if not snapshot and not os.path.exists(APP_ICON_ICO):
+        write_app_icon_files()
     store, store_error = None, None
     cfg = load_machine_config()
     if not snapshot:
