@@ -233,7 +233,7 @@ if [[ -n "${OI_KOMUTA_KEY:-}" ]]; then
     printf '%s\n' "$OI_KOMUTA_KEY" > "$CONF_DIR/komuta.key"
     chmod 600 "$CONF_DIR/komuta.key"
 fi
-say "Uygulama menüsü, Ctrl+Shift+R HUD kısayolu ve otomatik başlatma"
+say "Uygulama menüsü, Raven Watch kısayolları (Ctrl+Shift+R, Ctrl+Alt+R, Ctrl+Alt+D) ve otomatik başlatma"
 mkdir -p "$HOME/.local/share/applications" "$HOME/.config/autostart"
 APP_ICON="utilities-system-monitor"
 if "$HOME/.local/bin/oyun-izleyici" --write-icon >/dev/null 2>&1 && [[ -f "$HOME/.local/share/oyun-izleyici/ravenwatch.png" ]]; then
@@ -275,7 +275,19 @@ Icon=view-refresh
 Terminal=false
 NoDisplay=true
 EOF
+cat > "$HOME/.local/share/applications/raven-watch-dash.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Raven Watch Tam Ekran Pano
+Comment=Tam ekran panoyu açar, arkada kaldıysa öne getirir, öndeyse kapatır (Ctrl+Alt+D)
+Exec=$HOME/.local/bin/oyun-izleyici --toggle-dash
+Icon=$APP_ICON
+Terminal=false
+NoDisplay=true
+EOF
 if command -v kwriteconfig6 >/dev/null 2>&1; then
+    kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-dash.desktop" --key "_launch" "Ctrl+Alt+D" 2>/dev/null || true
+    kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-dash.desktop" --key "_k_friendly_name" "Raven Watch Tam Ekran Pano" 2>/dev/null || true
     kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-reset.desktop" --key "_launch" "Ctrl+Alt+R" 2>/dev/null || true
     kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-reset.desktop" --key "_k_friendly_name" "Raven Watch Ölçümü Sıfırla" 2>/dev/null || true
     kwriteconfig6 --file kglobalshortcutsrc --group "services" --group "raven-watch-toggle.desktop" --key "_launch" "Ctrl+Shift+R" 2>/dev/null || true

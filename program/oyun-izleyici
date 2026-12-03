@@ -54,6 +54,16 @@ if __name__ == "__main__" and "--reset-stats" in sys.argv:
     except OSError:
         pass
     sys.exit(0)
+if __name__ == "__main__" and "--toggle-dash" in sys.argv:
+    # Pano kısayolu (Linux: Ctrl+Alt+D) -> açık HUD tam ekran panoyu açar / öne getirir / kapatır
+    _d = (os.path.join(os.environ.get("LOCALAPPDATA", ""), "oyun-izleyici") if sys.platform.startswith("win")
+          else os.path.join(os.path.expanduser("~"), ".local", "share", "oyun-izleyici"))
+    try:
+        os.makedirs(_d, exist_ok=True)
+        open(os.path.join(_d, ".hud_dash"), "w").close()
+    except OSError:
+        pass
+    sys.exit(0)
 if __name__ == "__main__" and "--toggle-hud" in sys.argv:
     _app_dir = os.path.dirname(os.path.abspath(__file__))
     if _app_dir not in sys.path:
@@ -5042,6 +5052,26 @@ def tier_color(pct, base, edna):
     return base
 
 
+def physical_ram_gb(total_gb):
+    """Windows/Linux'un bildirdiği kullanılabilir bellek -> takılı modül toplamı (31,6 GB -> 32 GB)."""
+    t = float(total_gb or 0)
+    if t <= 0:
+        return 0
+    return next((g for g in (2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512) if g >= t - 0.05),
+                int(round(t)))
+
+
+def hot_color(celsius, base):
+    """Panodaki büyük sıcaklık: normalde vurgu rengi, 75 °C'de kehribar, 85 °C'de kırmızı (her temada)."""
+    if celsius is None:
+        return base
+    if celsius >= 85:
+        return QColor(240, 80, 64)
+    if celsius >= 75:
+        return QColor(253, 188, 75)
+    return base
+
+
 def temp_color(celsius, base, edna):
     if not edna or celsius is None:
         return base
@@ -5129,11 +5159,15 @@ def show_shortcuts_guide(parent=None, accent_hex="#40ff70", theme="klasik"):
       • <b>Fare Tekerleği (Yukarı / Aşağı):</b> Panelin boyutunu büyütür veya küçültür (<code>%70 – %150</code>).<br>
       • <b>Ctrl + Fare Tekerleği:</b> <b>Arka Plan &amp; Çizgi Saydamlığını</b> ayarlar (<code>%0 Tam Şeffaf – %100 Opak</code>).<br>
       &nbsp;&nbsp;<i>Not: Saydamlık kısıldığında yazılar, FPS sayıları ve grafikler %100 net/opak kalır; sadece arka plan ve çerçeve çizgileri şeffaflaşır!</i></p>
+      <p><b style="color:{acc};">🎮 OYUN İÇİ KISAYOLLAR</b><br>
+      • <b>{"AltGr + R" if IS_WIN else "Ctrl + Alt + R"}:</b> Oyunu yeniden algılar ve 2,5 sn sonra FPS ölçümünü sıfırdan başlatır (menüdeki FPS istatistiklere girmez).<br>
+      • <b>{"AltGr + D" if IS_WIN else "Ctrl + Alt + D"}:</b> Tam ekran panoyu açar; arkada kaldıysa öne getirir, öndeyse kapatır.<br>
+      • <b>Ctrl + Shift + R:</b> HUD panelini açar / kapatır.{"" if IS_WIN else "<br><i>KDE kısayolları <code>kur.sh</code> ile kurulur; başka masaüstlerinde <code>oyun-izleyici --reset-stats</code>, <code>--toggle-dash</code> ve <code>--toggle-hud</code> komutlarını bir kısayola bağlayabilirsin.</i>"}</p>
       <p><b style="color:{acc};">🖥️ TAM EKRAN PANO</b><br>
-      • <b>{"AltGr + D" if IS_WIN else "Menü"}:</b> Panoyu açar; arkada kaldıysa öne getirir, öndeyse kapatır (görev çubuğunda görünmez).<br>
+      • <b>Görev çubuğunda ve Alt+Tab'da görünmez:</b> {"AltGr + D" if IS_WIN else "Ctrl + Alt + D"} ya da sağ tık menüsüyle açılır.<br>
       • <b>F11 veya sağ üstteki pencere düğmesi:</b> Tam ekran ↔ boyutlandırılabilir pencere. Pencerede başlıktan sürükle, kenarlardan boyutlandır.<br>
       • <b>Sağ Tık → Tam Ekran Pano Ayarları:</b> Odak (her şeyin üstünde / normal pencere gibi) ve boyut seçimi.<br>
-      • <b>En Çok Kullananlar'da programa sağ tık:</b> Pencereye geç, dosya konumunu aç, görev yöneticisi, görevi sonlandır.<br>
+      • <b>En Çok Kullananlar:</b> Programa sol tık seçer (tekrar tık: seçimi kaldırır); sağ tık: pencereye geç, dosya konumunu aç, görev yöneticisi, görevi sonlandır.<br>
       • <b>Esc veya çift tık:</b> Panoyu kapatır.</p>
 
       <p><b style="color:{acc};">🎮 OYUN İÇİ GÖSTERGE (MANGOHUD) KISAYOLLARI</b><br>
@@ -5223,8 +5257,7 @@ class HudWindow(QWidget):
         if store is not None:
             ensure_mangohud_gpu(self.telemetry.gpu)
             t = self.telemetry
-            phys = next((g for g in (4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256)
-                         if g >= t.ram_total_gb), round(t.ram_total_gb))  # kullanılabilir -> fiziksel
+            phys = physical_ram_gb(t.ram_total_gb)  # kullanılabilir -> fiziksel
             ram = f"{phys} GB" + (f" {t.ram_speed_label}" if t.ram_speed_label else "")
             self.sync = SyncManager(store, t.cfg, {
                 "gpu": t.gpu_name, "cpu": t.cpu_name, "ram": ram, "os": _os_name(),
@@ -5742,6 +5775,13 @@ class HudWindow(QWidget):
             except OSError:
                 pass
             self.redetect_game(report=False)
+        dash_flag = os.path.join(DATA_DIR, ".hud_dash")
+        if os.path.exists(dash_flag):           # oyun-izleyici --toggle-dash (Linux kısayolu)
+            try:
+                os.remove(dash_flag)
+            except OSError:
+                pass
+            self.dash_hotkey()
         self._topmost_tick = getattr(self, "_topmost_tick", 0) + 1
         if self._topmost_tick % 4 == 0:
             self._enforce_win_topmost()
@@ -6686,7 +6726,7 @@ class HudWindow(QWidget):
         p.drawText(
             QRectF(8, y_ram_div + 4, col_split - 16, 26),
             Qt.AlignmentFlag.AlignCenter,
-            f"{t.ram_used_gb:.1f} / {t.ram_total_gb:.1f} GB"
+            f"{t.ram_used_gb:.1f} / {physical_ram_gb(t.ram_total_gb)} GB"
         )
 
         # İki DDR5 modülü (GPU ikonuyla aynı ölçek ve çizim dili), doluluk kadar çip yanar
@@ -6956,7 +6996,9 @@ def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=Tr
         p.setPen(QPen(sheen, 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         p.drawLine(QPointF(sx - 6, y1 + 2), QPointF(sx + 6, y0 - 2))
         p.restore()
-    if text:
+    if text and brand == "AMD":
+        _draw_ryzen_lid_text(p, x0 + d, x1 - d, green, c_mid, series, model, label)
+    elif text:
         f = icon_font(5.2)
         p.setFont(f)
         p.setPen(green)
@@ -6973,6 +7015,61 @@ def draw_am5_cpu_icon(p, x, y, k, color, phase, cpu_temp=None, model="", text=Tr
         p.setPen(green)
         p.drawText(QRectF(x0 + d, y0 + 2.0, (x1 - x0) - 2 * d, (y1 - y0) - 4.0), Qt.AlignmentFlag.AlignCenter, label[:3])
     p.restore()
+
+
+def _draw_ryzen_lid_text(p, xl, xr, green, c_mid, series, model, label):
+    """Ryzen 7000 kapağındaki baskı: AMD ok logosu + AMD, Ryzen işareti + RYZEN, '7 7800X3D' ve
+    altında seri numarası kazıması (ince çizgiler)."""
+    cx = (xl + xr) / 2.0
+    # 1) AMD yazısı + sağında köşe oku
+    f = icon_font(5.0)
+    p.setFont(f)
+    fm = p.fontMetrics()
+    tw = fm.horizontalAdvance("AMD")
+    lg = 3.4
+    gx = cx - (tw + 1.0 + lg) / 2.0
+    p.setPen(green)
+    p.drawText(QRectF(gx, 8.6, tw + 0.5, 6.4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "AMD")
+    ax, ay = gx + tw + 1.0, 10.0
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawPolygon(QPolygonF([QPointF(ax + lg * u, ay + lg * v) for u, v in
+                             ((0, 0), (1, 0), (1, 1), (0.72, 0.72), (0.72, 0.28), (0.28, 0.28))]))
+    p.drawPolygon(QPolygonF([QPointF(ax + lg * u, ay + lg * v) for u, v in
+                             ((0.28, 0.40), (0.60, 0.40), (0.60, 0.72), (0.28, 1.0), (0.0, 1.0), (0.0, 0.72))]))
+    # 2) Ryzen işareti (açık köşeli halka + köşede küçük kare) + RYZEN / seri adı
+    word = series or "RYZEN"
+    f2 = icon_font(4.0)
+    p.setFont(f2)
+    tw2 = p.fontMetrics().horizontalAdvance(word)
+    m = 3.0
+    mx = cx - (m + 1.0 + tw2) / 2.0
+    my = 16.2
+    p.setPen(QPen(green, 0.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    ring = QPainterPath(QPointF(mx, my + m * 0.55))
+    ring.lineTo(QPointF(mx, my))
+    ring.lineTo(QPointF(mx + m, my))
+    ring.lineTo(QPointF(mx + m, my + m))
+    ring.lineTo(QPointF(mx + m * 0.45, my + m))
+    p.drawPath(ring)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawRect(QRectF(mx - 0.35, my + m * 0.68, m * 0.38, m * 0.38))
+    p.setPen(green)
+    p.drawText(QRectF(mx + m + 1.0, my - 1.4, tw2 + 1.0, m + 2.8),
+               Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, word)
+    # 3) kademe + model (ör. "7 7800X3D")
+    tier = re.sub(r"\D", "", label or "")[:1]
+    line = f"{tier} {model}".strip() if model else ""
+    if line:
+        p.setFont(icon_font(3.3, QFont.Weight.Bold))
+        p.setPen(green)
+        p.drawText(QRectF(xl, 21.0, xr - xl, 4.6), Qt.AlignmentFlag.AlignCenter, line)
+    # 4) seri numarası kazıması
+    p.setPen(QPen(c_mid, 0.55, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    for yy, w in ((27.6, 17.0), (29.4, 13.5), (31.2, 15.5)):
+        p.drawLine(QPointF(cx - w / 2.0, yy), QPointF(cx + w / 2.0, yy))
 
 
 def draw_fan_rotor(p, cx, cy, r, angle, color, blades=9, direction=1.0):
@@ -7797,6 +7894,7 @@ class FullscreenDash(QWidget):
         self._windowed_now = False
         self._note = ("", 0.0)
         self._menu_row = None
+        self._sel_row = None
         self._app_rows = []
         self._apply_flags()
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -8009,6 +8107,13 @@ class FullscreenDash(QWidget):
                 wh.startSystemResize(es)
                 e.accept()
                 return
+            hit = next((nm for rect, nm, _pids in self._app_rows if rect.contains(lp)), None)
+            if hit is not None or self._sel_row is not None:
+                self._sel_row = None if hit == self._sel_row else hit   # aynı satıra tekrar tık: seçimi kaldır
+                self.update()
+                if hit is not None:
+                    e.accept()
+                    return
             if self._windowed_now and wh is not None and lp.y() < 124:   # başlık kartından sürükle
                 wh.startSystemMove()
                 e.accept()
@@ -8030,7 +8135,8 @@ class FullscreenDash(QWidget):
         super().mouseMoveEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        if self._on_button(self._logical(e.position())):
+        lp = self._logical(e.position())
+        if self._on_button(lp) or any(rect.contains(lp) for rect, _n, _p in self._app_rows):
             return
         self.hud.toggle_full_dash(False)
 
@@ -8065,6 +8171,7 @@ class FullscreenDash(QWidget):
         a_kill = menu.addAction("⛔ Görevi Sonlandır")
         a_kill.setEnabled(bool(pids))
         self._menu_row = name
+        self._sel_row = name
         self.update()
         act = menu.exec(gpos)
         self._menu_row = None
@@ -8186,6 +8293,32 @@ class FullscreenDash(QWidget):
             w = max(r.height(), r.width() * pct / 100.0)
             p.setBrush(color)
             p.drawRoundedRect(QRectF(r.x(), r.y(), w, r.height()), r.height() / 2, r.height() / 2)
+
+    def _temp_block(self, p, x, y, w, celsius, base, sub=""):
+        """Kartın en üstünde iri sıcaklık: etiket, büyük değer (75 / 85 °C'de renk değişir), 0-100 °C çubuğu."""
+        col = hot_color(celsius, base)
+        self._text(p, QRectF(x, y + 4, w, 24), "SICAKLIK", 13, self.c_dim, weight=QFont.Weight.Bold)
+        if celsius:
+            glow = QRadialGradient(QPointF(x + w - 70, y + 34), 90)
+            gc = QColor(col)
+            gc.setAlpha(46)
+            glow.setColorAt(0.0, gc)
+            glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(glow))
+            p.drawEllipse(QPointF(x + w - 70, y + 34), 90, 40)
+        val = f"{celsius}°" if celsius else "—"
+        p.setFont(self._font(46))
+        adv = p.fontMetrics().horizontalAdvance(val)
+        self._text(p, QRectF(x, y - 6, w - 26, 76), val, 46, col if celsius else self.c_dim,
+                   Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if celsius:
+            self._text(p, QRectF(x + w - 26, y + 8, 30, 38), "C", 24, col,
+                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._bar(p, QRectF(x, y + 74, w, 8), min(100.0, float(celsius or 0)), col)
+        if sub:
+            self._text(p, QRectF(x, y + 84, w, 24), sub, 12, self.c_dim,
+                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.Bold)
 
     def _row(self, p, x, y, w, label, value, vcolor=None):
         self._text(p, QRectF(x, y, w, 34), label, 13, self.c_dim, weight=QFont.Weight.Bold)
@@ -8346,14 +8479,14 @@ class FullscreenDash(QWidget):
         self._draw_gpu_art(p, r.x() + 140, r.y() + 62, acc, t.gpu_load)
         self._ring(p, r.x() + 146, r.y() + 262, 76, t.gpu_load, acc, "YÜK", f"{t.gpu_load or 0}%")
         rx, rw = r.x() + 272, r.width() - 296
-        rows = [("Sıcaklık", f"{t.gpu_temp} °C" if t.gpu_temp else "—", temp_color(t.gpu_temp, white, warm)),
-                ("Hot Spot", f"{t.gpu_hotspot} °C" if t.gpu_hotspot else "—", temp_color(t.gpu_hotspot, white, warm)),
-                ("Bellek", f"{t.gpu_mem_temp} °C" if t.gpu_mem_temp else "—", None),
+        hs = f"Hot Spot {t.gpu_hotspot} °C" if t.gpu_hotspot else ""
+        self._temp_block(p, rx, r.y() + 54, rw, t.gpu_temp, acc, hs)
+        rows = [("Bellek", f"{t.gpu_mem_temp} °C" if t.gpu_mem_temp else "—", temp_color(t.gpu_mem_temp, white, warm)),
                 ("Güç", f"{t.gpu_watt} W", None),
                 ("Saat", f"{t.gpu_mhz} MHz", None),
                 ("Fan", f"{t.fan_rpm} RPM" if t.fan_rpm else "Durdu", None)]
         for k, (lab, val, col) in enumerate(rows):
-            self._row(p, rx, r.y() + 62 + k * 44, rw, lab, val, col)
+            self._row(p, rx, r.y() + 172 + k * 42, rw, lab, val, col)
         vy = r.y() + 360
         self._text(p, QRectF(r.x() + 24, vy, 200, 30), "VRAM", 13, self.c_dim, weight=QFont.Weight.Bold)
         self._text(p, QRectF(r.x() + 24, vy, r.width() - 48, 30),
@@ -8375,12 +8508,12 @@ class FullscreenDash(QWidget):
         self._ring(p, r.x() + 146, r.y() + 262, 76, t.cpu_load, sec, "YÜK", f"{t.cpu_load or 0}%")
         rx, rw = r.x() + 272, r.width() - 296
         ghz = f"{t.cpu_ghz:.2f} GHz" if t.cpu_ghz else "—"
-        rows = [("Sıcaklık", f"{t.cpu_temp} °C" if t.cpu_temp else "—", temp_color(t.cpu_temp, white, warm)),
-                ("Güç", f"{t.cpu_watt} W" if t.cpu_watt else "—", None),
+        self._temp_block(p, rx, r.y() + 54, rw, t.cpu_temp, sec)
+        rows = [("Güç", f"{t.cpu_watt} W" if t.cpu_watt else "—", None),
                 ("Saat", ghz, None),
                 ("Çekirdek", f"{len(t.core_loads)}", None)]
         for k, (lab, val, col) in enumerate(rows):
-            self._row(p, rx, r.y() + 62 + k * 44, rw, lab, val, col)
+            self._row(p, rx, r.y() + 172 + k * 42, rw, lab, val, col)
         cores = list(t.core_loads or [])
         if cores:
             area = QRectF(r.x() + 24, r.y() + 362, r.width() - 48, 132)
@@ -8438,7 +8571,7 @@ class FullscreenDash(QWidget):
             yy = hy + 32 + i * 28
             row_r = QRectF(r.x() + 14, yy - 3, r.width() - 28, 28)
             self._app_rows.append((row_r, name, pids))
-            if self._menu_row == name:
+            if name in (self._menu_row, self._sel_row):
                 hl = QColor(acc)
                 hl.setAlpha(40)
                 p.setPen(QPen(QColor(acc.red(), acc.green(), acc.blue(), 110), 1))
@@ -8491,7 +8624,7 @@ class FullscreenDash(QWidget):
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self._text(p, QRectF(r.x() + 252, r.y() + 172, 110, 24), "Toplam", 12, self.c_dim,
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.Bold)
-        self._text(p, QRectF(r.x() + 232, r.y() + 194, 130, 32), f"{t.ram_total_gb:.1f} GB", 19, white,
+        self._text(p, QRectF(r.x() + 232, r.y() + 194, 130, 32), f"{physical_ram_gb(t.ram_total_gb)} GB", 19, white,
                    Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         p.setPen(QPen(self.c_grid, 1))
         p.drawLine(QPointF(r.x() + 24, r.y() + 262), QPointF(r.right() - 24, r.y() + 262))
@@ -8523,15 +8656,16 @@ class FullscreenDash(QWidget):
         if note and note_until > time.monotonic():
             self._text(p, QRectF(28, 1020, 900, 40), note, 12, acc, weight=QFont.Weight.Bold)
         else:
-            hint = ("Esc · çift tık: kapat   ·   F11: tam ekran / pencere   ·   sağ tık: menü"
-                    "   ·   programa sağ tık: görev" + ("   ·   AltGr+D: pano" if IS_WIN else ""))
-            self._text(p, QRectF(28, 1020, 900, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
+            mod = "AltGr" if IS_WIN else "Ctrl+Alt"
+            hint = (f"{mod}+R: ölçümü sıfırla   ·   {mod}+D: pano   ·   Ctrl+Shift+R: HUD   ·   "
+                    "Esc · çift tık: kapat   ·   F11: pencere   ·   programa sağ tık: görev")
+            self._text(p, QRectF(28, 1020, 1180, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
         if hud.sync is not None:
             try:
                 st = hud.sync.status_text()
             except Exception:
                 st = ""
-            self._text(p, QRectF(940, 1020, 952, 40), st[:110], 11, self.c_dim,
+            self._text(p, QRectF(1220, 1020, 672, 40), st[:80], 11, self.c_dim,
                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, QFont.Weight.DemiBold)
         p.end()
 
@@ -8572,7 +8706,7 @@ class FullscreenDash(QWidget):
                    (0.2 + 0.8 * load) * (0.8 + 0.2 * math.sin(self.phase * (2.0 + load * 4.0))))
         brand, series, model, _lbl = cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))
         draw_am5_cpu_icon(p, cx - size / 2, cy - size / 2, size / 44.0, acc, self.phase,
-                          t.cpu_temp, model, brand=brand, series=series)
+                          t.cpu_temp, model, label=_lbl, brand=brand, series=series)
 
     def _draw_ram_art(self, p, area, acc, sec, pct):
         pct = max(0.0, min(100.0, float(pct or 0)))
