@@ -7037,28 +7037,11 @@ def _draw_ryzen_lid_text(p, xl, xr, green, c_mid, series, model, label):
                              ((0, 0), (1, 0), (1, 1), (0.72, 0.72), (0.72, 0.28), (0.28, 0.28))]))
     p.drawPolygon(QPolygonF([QPointF(ax + lg * u, ay + lg * v) for u, v in
                              ((0.28, 0.40), (0.60, 0.40), (0.60, 0.72), (0.28, 1.0), (0.0, 1.0), (0.0, 0.72))]))
-    # 2) Ryzen işareti (açık köşeli halka + köşede küçük kare) + RYZEN / seri adı
+    # 2) RYZEN / seri adı (ortalı)
     word = series or "RYZEN"
-    f2 = icon_font(4.0)
-    p.setFont(f2)
-    tw2 = p.fontMetrics().horizontalAdvance(word)
-    m = 3.0
-    mx = cx - (m + 1.0 + tw2) / 2.0
-    my = 16.2
-    p.setPen(QPen(green, 0.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.FlatCap, Qt.PenJoinStyle.MiterJoin))
-    p.setBrush(Qt.BrushStyle.NoBrush)
-    ring = QPainterPath(QPointF(mx, my + m * 0.55))
-    ring.lineTo(QPointF(mx, my))
-    ring.lineTo(QPointF(mx + m, my))
-    ring.lineTo(QPointF(mx + m, my + m))
-    ring.lineTo(QPointF(mx + m * 0.45, my + m))
-    p.drawPath(ring)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(green)
-    p.drawRect(QRectF(mx - 0.35, my + m * 0.68, m * 0.38, m * 0.38))
+    p.setFont(icon_font(4.0))
     p.setPen(green)
-    p.drawText(QRectF(mx + m + 1.0, my - 1.4, tw2 + 1.0, m + 2.8),
-               Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, word)
+    p.drawText(QRectF(xl, 14.8, xr - xl, 5.8), Qt.AlignmentFlag.AlignCenter, word)
     # 3) kademe + model (ör. "7 7800X3D")
     tier = re.sub(r"\D", "", label or "")[:1]
     line = f"{tier} {model}".strip() if model else ""
@@ -7291,117 +7274,96 @@ def gpu_shroud_path(x, y, w, h):
     return sp
 
 
-NITRO_W, NITRO_H, NITRO_T = 88.0, 36.0, 14.0     # ~3,3 slot kalınlık
-NITRO_FANS = ((15.5, 1.0), (44.0, -1.0), (72.5, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
-NITRO_FAN_CY, NITRO_FAN_R = 17.0, 12.2
+GPU_W, GPU_H, GPU_T = 88.0, 36.0, 14.0           # ~3,3 slot kalınlık
+GPU_FANS = ((15.5, 1.0), (44.0, -1.0), (72.5, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
+GPU_FAN_R = 12.2
 
 
-def gpu_nitro_size():
-    return NITRO_W + NITRO_T * ISO_DX, NITRO_H + NITRO_T * ISO_DY
+def gpu_neon_size():
+    return GPU_W + GPU_T * ISO_DX, GPU_H + GPU_T * ISO_DY
 
 
-def nitro_front_path():
-    """Ön kasa silüeti: düz üst kenar, açılı sağ alt köşe, ortada girintili köşeli alt hat."""
-    W, H = NITRO_W, NITRO_H
-    pts = [(0.0, 0.0), (W, 0.0), (W, H - 8.0), (W - 7.0, H), (52.0, H), (49.5, H - 2.2), (36.5, H - 2.2),
-           (34.0, H), (4.0, H), (0.0, H - 4.0)]
+def gpu_neon_front():
+    """Ön yüz: düz alt kenar, köşeler hafif pahlı."""
+    W, H, c = GPU_W, GPU_H, 2.5
+    pts = [QPointF(x, y) for x, y in ((0, c), (c, 0), (W - c, 0), (W, c), (W, H - c), (W - c, H), (c, H), (0, H - c))]
     path = QPainterPath()
-    path.addPolygon(QPolygonF([QPointF(x, y) for x, y in pts]))
+    path.addPolygon(QPolygonF(pts))
     path.closeSubpath()
-    return path
+    return path, pts
 
 
-def draw_gpu_nitro_icon(p, x, y, k, color, fan_angle, phase):
-    """Ekran kartı 3D — Sapphire NITRO+ RX 9070 XT tarzı (x, y sol üst; k ölçek). Kenarı üstünde dik
-    duran kart, kalınlığı sağ-yukarı. Önde köşeli çerçeveli üç fan (ortadaki ters yönde döner) ve
-    aralarında çapraz aksanlar; üst kenarda akan ARGB ışık çubuğu ve NITRO+ logosu; sağ uçta
-    soğutucu kanatçıkları. Çizgi dili ve renkleri diğer ikonlarla aynı."""
+def draw_gpu_neon_icon(p, x, y, k, color, fan_angle, phase):
+    """Ekran kartı 3D, neon çizgi dili (x, y sol üst; k ölçek): ışıyan tel kafes kasa, düz alt kenar,
+    üst kenarda akan ışık; dolu kavisli kanatlı üç fan (ortadaki ters döner), yüzeyde dikey ortalı."""
     green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
-    W, H, T = NITRO_W, NITRO_H, NITRO_T
-    oy = T * ISO_DY
-    outline = QPen(green, 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    front = nitro_front_path()
+    W, H, T = GPU_W, GPU_H, GPU_T
+    ddx, ddy = T * ISO_DX, -T * ISO_DY
+    front, pts = gpu_neon_front()
+
+    def neon(fn, w):
+        gl = QColor(green)
+        gl.setAlpha(55)
+        for pw, col in ((w * 3.2, gl), (w, green)):
+            p.setPen(QPen(col, pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            fn()
+
     p.save()
     p.translate(x, y)
     p.scale(k, k)
-    p.translate(0, oy)
-    extrude_paths(p, [front], T, color)
-    # --- sağ uç: soğutucu kanatçıkları ---
-    side = QPolygonF([QPointF(W, 0.0), QPointF(W + T * ISO_DX, -T * ISO_DY),
-                      QPointF(W + T * ISO_DX, H - 8.0 - T * ISO_DY), QPointF(W, H - 8.0)])
-    p.setPen(outline)
-    p.setBrush(c_deep)
-    p.drawPolygon(side)
-    p.save()
-    p.setTransform(QTransform(ISO_DX, -ISO_DY, 0.0, 1.0, W, 0.0), True)   # (derinlik, yükseklik) düzlemi
-    p.setPen(QPen(c_mid, 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    fy = 3.0
-    while fy < H - 9.5:
-        p.drawLine(QPointF(2.0, fy), QPointF(T - 2.0, fy))
-        fy += 2.4
-    p.restore()
-    # --- üst kenar: ARGB ışık çubuğu + NITRO+ logosu + arka plaka kenarı ---
-    top = QPolygonF([QPointF(0.0, 0.0), QPointF(W, 0.0), QPointF(W + T * ISO_DX, -T * ISO_DY),
-                     QPointF(T * ISO_DX, -T * ISO_DY)])
-    p.setPen(outline)
-    p.setBrush(c_dark)
-    p.drawPolygon(top)
-    p.save()
-    # (genişlik, v) düzlemi; v = 0 arka kenar, v = T ön kenar (yazılar ayna gibi ters çıkmasın)
-    p.setTransform(QTransform(1.0, 0.0, -ISO_DX, ISO_DY, T * ISO_DX, -T * ISO_DY), True)
-    bar = QRectF(3.0, T - 4.2, W - 6.0, 2.6)
-    hl = (phase * 0.3) % 1.0
-    g = QLinearGradient(bar.left(), 0, bar.right(), 0)
-    base = QColor(green)
-    base.setAlpha(70)
-    g.setColorAt(0.0, base)
-    g.setColorAt(max(0.0, hl - 0.18), base)
-    g.setColorAt(hl, QColor(green.red(), green.green(), green.blue(), 230))
-    g.setColorAt(min(1.0, hl + 0.18), base)
-    g.setColorAt(1.0, base)
-    p.setPen(QPen(c_mid, 0.8))
-    p.setBrush(QBrush(g))
-    p.drawRoundedRect(bar, 1.2, 1.2)
-    p.setFont(icon_font(5.6))
-    p.setPen(green)
-    p.drawText(QRectF(6.0, 1.8, 40.0, 7.4), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "NITRO+")
-    p.setFont(icon_font(3.2, QFont.Weight.Bold))
-    p.setPen(c_mid)
-    p.drawText(QRectF(46.0, 2.4, W - 52.0, 6.2), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "SAPPHIRE")
-    p.setPen(QPen(c_mid, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(QPointF(4.0 + T * 0.0, 1.0), QPointF(W - 2.0, 1.0))          # arka plaka kenarı
-    p.restore()
-    # --- ön yüz ---
-    p.setPen(outline)
-    p.setBrush(c_dark)
+    p.translate(0, -ddy)
+    fill = QColor(c_deep)
+    fill.setAlpha(150)
+    back = front.translated(ddx, ddy)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(fill)
+    p.drawPath(back)
     p.drawPath(front)
-    # çapraz aksanlar (fanların arasında, üstte ve altta)
-    p.setPen(QPen(green, 1.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-    p.setBrush(c_blade)
-    for (c0, _d0), (c1, _d1) in zip(NITRO_FANS, NITRO_FANS[1:]):
-        mx = (c0 + c1) / 2.0
-        p.drawPolygon(QPolygonF([QPointF(mx - 0.2, 1.6), QPointF(mx + 2.0, 1.6),
-                                 QPointF(mx + 0.4, 6.4), QPointF(mx - 1.8, 6.4)]))
-        p.drawPolygon(QPolygonF([QPointF(mx - 0.4, 27.6), QPointF(mx + 1.8, 27.6),
-                                 QPointF(mx + 0.2, 32.0), QPointF(mx - 2.0, 32.0)]))
-    # fanlar: köşeli (sekizgen) çerçeve + halkalı pervane
-    R = NITRO_FAN_R
-    for fcx, fdir in NITRO_FANS:
-        ring = QPolygonF([QPointF(fcx + (R + 1.6) * math.cos(math.radians(22.5 + 45 * i)),
-                                  NITRO_FAN_CY + (R + 1.6) * math.sin(math.radians(22.5 + 45 * i))) for i in range(8)])
-        p.setPen(QPen(green, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(c_deep)
-        p.drawPolygon(ring)
-        draw_fan_rotor(p, fcx, NITRO_FAN_CY, R, fan_angle, color, 9, fdir)
-        p.setPen(QPen(c_mid, 0.9))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setOpacity(0.55)
+    neon(lambda: p.drawPath(back), 1.0)
+    p.setOpacity(1.0)
+    corners = [c for c in pts if c.y() <= 0.01 or c.x() >= W - 0.01]
+    neon(lambda: [p.drawLine(c, QPointF(c.x() + ddx, c.y() + ddy)) for c in corners], 1.0)
+    # üst kenarda akan ışık
+    hl = (phase * 0.3) % 1.0
+    g = QLinearGradient(0, 0, W, 0)
+    lo = QColor(green)
+    lo.setAlpha(40)
+    g.setColorAt(0.0, lo)
+    g.setColorAt(max(0.0, hl - 0.18), lo)
+    g.setColorAt(hl, QColor(green.red(), green.green(), green.blue(), 255))
+    g.setColorAt(min(1.0, hl + 0.18), lo)
+    g.setColorAt(1.0, lo)
+    p.setPen(QPen(QBrush(g), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+    p.drawLine(QPointF(4.0 + ddx * 0.5, ddy * 0.5), QPointF(W - 4.0 + ddx * 0.5, ddy * 0.5))
+    neon(lambda: p.drawPath(front), 1.6)
+    # fanlar: halka + 7 dolu kavisli kanat + göbek
+    R, cy = GPU_FAN_R, H / 2.0
+    blade_fill = QColor(green)
+    blade_fill.setAlpha(90)
+    for fcx, fdir in GPU_FANS:
+        neon(lambda: p.drawEllipse(QPointF(fcx, cy), R + 1.2, R + 1.2), 1.2)
+        p.setPen(QPen(green, 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(blade_fill)
+        for b in range(7):
+            a0 = math.radians(fan_angle * fdir + b * (360.0 / 7))
+            a1, a2, a3 = a0 + fdir * 0.55, a0 + fdir * 0.95, a0 + fdir * 0.35
+            a4 = a0 - fdir * 0.15
+            bl = QPainterPath(QPointF(fcx + math.cos(a0) * R * 0.3, cy + math.sin(a0) * R * 0.3))
+            bl.quadTo(QPointF(fcx + math.cos(a1) * R * 0.7, cy + math.sin(a1) * R * 0.7),
+                      QPointF(fcx + math.cos(a2) * R * 0.95, cy + math.sin(a2) * R * 0.95))
+            bl.quadTo(QPointF(fcx + math.cos(a3) * R * 0.95, cy + math.sin(a3) * R * 0.95),
+                      QPointF(fcx + math.cos(a4) * R * 0.32, cy + math.sin(a4) * R * 0.32))
+            bl.closeSubpath()
+            p.drawPath(bl)
         p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(fcx, NITRO_FAN_CY), R * 0.89, R * 0.89)    # kanat uçlarını bağlayan halka
-    # alt şeritte yazılar
-    p.setFont(icon_font(3.0, QFont.Weight.Bold))
-    p.setPen(c_mid)
-    p.drawText(QRectF(5.0, 30.4, 27.0, 4.6), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "SAPPHIRE")
-    p.setPen(green)
-    p.drawText(QRectF(54.0, 30.4, 26.0, 4.6), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "NITRO+")
+        p.setPen(QPen(green, 1.0))
+        p.drawEllipse(QPointF(fcx, cy), R * 0.3, R * 0.3)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(green)
+        p.drawEllipse(QPointF(fcx, cy), 1.3, 1.3)
+        p.setBrush(Qt.BrushStyle.NoBrush)
     p.restore()
 
 
@@ -8298,15 +8260,6 @@ class FullscreenDash(QWidget):
         """Kartın en üstünde iri sıcaklık: etiket, büyük değer (75 / 85 °C'de renk değişir), 0-100 °C çubuğu."""
         col = hot_color(celsius, base)
         self._text(p, QRectF(x, y + 4, w, 24), "SICAKLIK", 13, self.c_dim, weight=QFont.Weight.Bold)
-        if celsius:
-            glow = QRadialGradient(QPointF(x + w - 70, y + 34), 90)
-            gc = QColor(col)
-            gc.setAlpha(46)
-            glow.setColorAt(0.0, gc)
-            glow.setColorAt(1.0, QColor(0, 0, 0, 0))
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(glow))
-            p.drawEllipse(QPointF(x + w - 70, y + 34), 90, 40)
         val = f"{celsius}°" if celsius else "—"
         p.setFont(self._font(46))
         adv = p.fontMetrics().horizontalAdvance(val)
@@ -8672,7 +8625,7 @@ class FullscreenDash(QWidget):
 
     # --- donanım görselleri (mini animasyonlu) -------------------------------------------
     def _draw_gpu_art(self, p, cx, top, acc, load):
-        """3D ekran kartı (Sapphire NITRO+ RX 9070 XT tarzı); fanlar RPM'e göre döner, altında yük ışıması."""
+        """3D neon ekran kartı; fanlar RPM'e göre döner, altında yük ışıması."""
         k = 2.45
         w, h = 88 * k, 38 * k
         glow = QRadialGradient(QPointF(cx, top + h * 0.55), w * 0.55)
@@ -8685,10 +8638,10 @@ class FullscreenDash(QWidget):
         p.setBrush(QBrush(glow))
         p.drawEllipse(QPointF(cx, top + h * 0.55), w * 0.55, h * 0.75)
         k = 2.2
-        gw, gh = gpu_nitro_size()
+        gw, gh = gpu_neon_size()
         x0 = cx - gw * k / 2
         draw_ground(p, x0 - 14, x0 + gw * k + 14, top + gh * k + 1, acc, gw * k * 0.9)
-        draw_gpu_nitro_icon(p, x0, top, k, acc, self.fan_angle, self.phase)
+        draw_gpu_neon_icon(p, x0, top, k, acc, self.fan_angle, self.phase)
 
     def _glow(self, p, cx, cy, rx, ry, color, strength):
         glow = QRadialGradient(QPointF(cx, cy), max(rx, ry))
