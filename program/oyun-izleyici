@@ -5963,6 +5963,17 @@ class HudWindow(QWidget):
             self.save_settings()
         self.drag_pos = None
 
+    def mouseDoubleClickEvent(self, event):
+        """Küçük HUD'a çift tık: tam ekran panoya geç (panoda çift tık / Esc geri getirir)."""
+        lpos = self._logical(event.position())
+        if event.button() != Qt.MouseButton.LeftButton or self.DOTS_RECT.contains(lpos) \
+                or self._refresh_rect().contains(lpos) \
+                or (self.sync and self.sync.update_available and self._update_rect().contains(lpos)):
+            return
+        self.drag_pos = None
+        event.accept()
+        self.toggle_full_dash(True)
+
     def wheelEvent(self, event):
         # Ctrl + tekerlek: saydamlık; sadece tekerlek: boyut
         delta = event.angleDelta().y()
