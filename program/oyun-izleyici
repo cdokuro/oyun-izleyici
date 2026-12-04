@@ -7275,8 +7275,8 @@ def gpu_shroud_path(x, y, w, h):
 
 
 GPU_W, GPU_H, GPU_T = 88.0, 36.0, 14.0           # ~3,3 slot kalınlık
-GPU_FANS = ((15.5, 1.0), (44.0, -1.0), (72.5, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
-GPU_FAN_R = 12.2
+GPU_FANS = ((18.0, 1.0), (44.0, -1.0), (70.0, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
+GPU_FAN_R = 11.2                                     # halka dahil kenarlara her yönden ~5,6 boşluk
 
 
 def gpu_neon_size():
@@ -7303,8 +7303,8 @@ def draw_gpu_neon_icon(p, x, y, k, color, fan_angle, phase):
 
     def neon(fn, w):
         gl = QColor(green)
-        gl.setAlpha(55)
-        for pw, col in ((w * 3.2, gl), (w, green)):
+        gl.setAlpha(70)
+        for pw, col in ((w * 1.8, gl), (w, green)):
             p.setPen(QPen(col, pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             fn()
 
