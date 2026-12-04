@@ -8493,7 +8493,8 @@ class FullscreenDash(QWidget):
         return False
 
     def _gpu_hit(self, lp):
-        return self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp)
+        # kartın çevresindeki tüm görsel alanı tutulabilir (SICAKLIK sütununa ve YÜK halkasına taşmadan)
+        return QRectF(832, 168, 262, 162).contains(lp)
 
     def _gpu_turn(self, dyaw, dpitch):
         """Ekrana göre döndür: yatay hareket dikey eksen, dikey hareket yatay eksen etrafında."""
@@ -8502,9 +8503,7 @@ class FullscreenDash(QWidget):
         self._gpu_redraw()
 
     def _gpu_rotate_press(self, e, lp):
-        ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
-        if self._gpu_hit(lp) and (
-                e.button() == Qt.MouseButton.MiddleButton or (e.button() == Qt.MouseButton.LeftButton and ctrl)):
+        if self._gpu_hit(lp) and e.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
             self._gpu_drag = (lp, time.monotonic())
             self._gpu_vel = (0.0, 0.0)
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -8592,7 +8591,7 @@ class FullscreenDash(QWidget):
         if self._gpu_drag is not None:
             p0, t0 = self._gpu_drag
             now = time.monotonic()
-            dyaw, dpitch = (lp.x() - p0.x()) * 0.6, (lp.y() - p0.y()) * 0.6
+            dyaw, dpitch = (lp.x() - p0.x()) * 0.7, (lp.y() - p0.y()) * 0.7
             if dyaw or dpitch:
                 self._gpu_turn(dyaw, dpitch)
                 dt = max(0.004, now - t0)
@@ -8619,7 +8618,7 @@ class FullscreenDash(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         lp = self._logical(e.position())
-        if e.button() == Qt.MouseButton.MiddleButton:       # orta tuşa çift tık: kartı ilk açısına döndür
+        if self._gpu_hit(lp) or e.button() == Qt.MouseButton.MiddleButton:   # kartta çift tık: ilk açıya döndür
             if self._gpu_hit(lp):
                 self.gpu_rot = pulse_default_rot()
                 self._gpu_vel = (0.0, 0.0)
@@ -9133,7 +9132,7 @@ class FullscreenDash(QWidget):
             mod = "AltGr" if IS_WIN else "Ctrl+Alt"
             hint = (f"{mod}+R: ölçümü sıfırla  ·  {mod}+D: pano  ·  Ctrl+Shift+R: HUD  ·  "
                     "Esc / çift tık: kapat  ·  F11: pencere  ·  programa sağ tık: görev  ·  "
-                    "GPU: orta tuş / Ctrl+sürükle, tekerlek: döndür")
+                    "GPU kartı: sürükle / tekerlek döndür, çift tık ilk açı")
             self._text(p, QRectF(28, 1020, 1320, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
         if hud.sync is not None:
             try:
@@ -9147,7 +9146,7 @@ class FullscreenDash(QWidget):
 
     # --- donanım görselleri (mini animasyonlu) -------------------------------------------
     def _draw_gpu_art(self, p, cx, top, acc, load):
-        """3B Sapphire PULSE kartı (orta tuş / Ctrl + sol tuşla sürükleyip döndürülür); fanlar RPM'e göre
+        """3B Sapphire PULSE kartı (fareyle sürükleyip döndürülür); fanlar RPM'e göre
         döner, altında yük ışıması."""
         box = self.GPU_BOX
         c = box.center()
