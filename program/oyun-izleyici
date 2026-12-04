@@ -6630,7 +6630,7 @@ class HudWindow(QWidget):
         p.drawText(QRectF(rx, 30, 74, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{t.fan_rpm} RPM")
 
         # Sapphire PULSE fan yüzü (sağa yaslı, RPM yazısıyla çakışmaz; ortadaki fan ters döner, 0 RPM'de durur)
-        draw_pulse_fan_face(p, col_split + 80, 9, 88, 39, green, t.fan_angle)
+        draw_pulse_fan_face(p, W - 8 - 82, 11, 82, 36.3, green, t.fan_angle)
 
         # Divider under fan header
         p.setPen(QPen(grid_col, 2))
@@ -6721,13 +6721,13 @@ class HudWindow(QWidget):
         f_vram_mb = self._font(18)
         p.setFont(f_vram_mb)
         p.setPen(white)
-        p.drawText(QRectF(col_split + 8, y_r2 + 12, W - col_split - 16, 34), Qt.AlignmentFlag.AlignCenter, f"{t.vram_used_mb} MB")
+        p.drawText(QRectF(col_split + 8, y_r2 + 10, W - col_split - 16, 34), Qt.AlignmentFlag.AlignCenter, f"{t.vram_used_mb} MB")
 
         # VRAM Progress bar
         bar_x = col_split + 16
         bar_w = W - col_split - 32
         bar_y = y_r2 + 54
-        bar_h = 14
+        bar_h = 12
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(green_dim)
         p.drawRoundedRect(QRectF(bar_x, bar_y, bar_w, bar_h), 4, 4)
@@ -6785,12 +6785,17 @@ class HudWindow(QWidget):
         p.setPen(QPen(grid_col, 2))
         p.drawLine(0, y_ram_div, col_split, y_ram_div)
 
+        # RAM bloğu dikey yerleşimi (bölme yüksekliği y_ram_div .. y_r4): kapasite, modüller, çubuk, yüzde
+        # ve varsa DDR etiketi arasında eşit nefes payı
+        has_ddr = bool(t.ram_speed_label)
+        ry_gb, ry_stick, ry_bar, ry_pct = ((8, 40, 72, 84) if has_ddr else (16, 52, 88, 102))
+
         # RAM Used / Total GB
         f_ram_gb = self._font(15)
         p.setFont(f_ram_gb)
         p.setPen(white)
         p.drawText(
-            QRectF(8, y_ram_div + 4, col_split - 16, 26),
+            QRectF(8, y_ram_div + ry_gb, col_split - 16, 26),
             Qt.AlignmentFlag.AlignCenter,
             f"{t.ram_used_gb:.1f} / {physical_ram_gb(t.ram_total_gb)} GB"
         )
@@ -6799,13 +6804,13 @@ class HudWindow(QWidget):
         stick_w = 88 * HUD_ICON_K
         sx0 = (col_split - (2 * stick_w + 8)) / 2.0
         for si in range(2):
-            draw_ddr5_stick_icon(p, sx0 + si * (stick_w + 8), y_ram_div + 32, HUD_ICON_K, green,
+            draw_ddr5_stick_icon(p, sx0 + si * (stick_w + 8), y_ram_div + ry_stick, HUD_ICON_K, green,
                                  t.ram_pct, self._art_phase, si)
 
         # RAM Progress Bar
         rbar_x = 14
         rbar_w = col_split - 28
-        rbar_y = y_ram_div + 58
+        rbar_y = y_ram_div + ry_bar
         rbar_h = 8
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(green_dim)
@@ -6818,13 +6823,14 @@ class HudWindow(QWidget):
         f_ram_pct = self._font(20)
         p.setFont(f_ram_pct)
         p.setPen(green)
-        p.drawText(QRectF(8, y_ram_div + 68, col_split - 16, 34), Qt.AlignmentFlag.AlignCenter, f"RAM {t.ram_pct} %")
+        p.drawText(QRectF(8, y_ram_div + ry_pct, col_split - 16, 34), Qt.AlignmentFlag.AlignCenter, f"RAM {t.ram_pct} %")
 
         # DDR5 6000 MT/s label (RAM yazısının hemen altında)
         f_ddr = self._font(13)
         p.setFont(f_ddr)
         p.setPen(white)
-        p.drawText(QRectF(8, y_ram_div + 102, col_split - 16, 26), Qt.AlignmentFlag.AlignCenter, t.ram_speed_label)
+        if has_ddr:
+            p.drawText(QRectF(8, y_ram_div + 118, col_split - 16, 26), Qt.AlignmentFlag.AlignCenter, t.ram_speed_label)
 
         # =====================================================================
         # ROW 3 RIGHT: CPU %, W, °C, GHz  |  Divider  |  PSU Total Watt
