@@ -7275,8 +7275,8 @@ def gpu_shroud_path(x, y, w, h):
 
 
 GPU_W, GPU_H, GPU_T = 88.0, 36.0, 14.0           # ~3,3 slot kalınlık
-GPU_FANS = ((18.0, 1.0), (44.0, -1.0), (70.0, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
-GPU_FAN_R = 11.2                                     # halka dahil kenarlara her yönden ~5,6 boşluk
+GPU_FANS = ((16.6, 1.0), (44.0, -1.0), (71.4, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
+GPU_FAN_R = 11.6                                     # halka dahil: fanlar arası ~1,8, yan kenarlara ~3,8 boşluk
 
 
 def gpu_neon_size():
