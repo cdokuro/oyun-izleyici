@@ -7274,97 +7274,410 @@ def gpu_shroud_path(x, y, w, h):
     return sp
 
 
-GPU_W, GPU_H, GPU_T = 88.0, 36.0, 14.0           # ~3,3 slot kalınlık
-GPU_FANS = ((16.6, 1.0), (44.0, -1.0), (71.4, 1.0))  # (merkez x, dönüş yönü) — ortadaki ters döner
-GPU_FAN_R = 11.6                                     # halka dahil: fanlar arası ~1,8, yan kenarlara ~3,8 boşluk
+PULSE_L, PULSE_D, PULSE_T = 88.0, 39.0, 16.0       # Sapphire PULSE RX 9070 XT: 280 x 124 x 52 mm oranı
+PULSE_RED = QColor(235, 64, 80)
+# gerçek kartta olduğu gibi: ortadaki fan daha küçük ve kenardakilere ters döner (merkez, yarıçap, yön)
+PULSE_FANS = ((15.5, 12.6, 1.0), (44.0, 10.6, -1.0), (72.5, 12.6, 1.0))
+PULSE_YAW0, PULSE_PITCH0 = -24.0, 34.0              # varsayılan bakış: arka plaka, üst kenar ve sağ uç görünür
+PULSE_CONN_U = 31.0                                 # güç soketi (üst kenarda, arka plaka tarafında sabit)
+_PULSE_GRILLE = []
 
 
-def gpu_neon_size():
-    return GPU_W + GPU_T * ISO_DX, GPU_H + GPU_T * ISO_DY
+def _pulse_poly(pts):
+    return QPolygonF([QPointF(a, b) for a, b in pts])
 
 
-def gpu_neon_front():
-    """Ön yüz: düz alt kenar, köşeler hafif pahlı."""
-    W, H, c = GPU_W, GPU_H, 2.5
-    pts = [QPointF(x, y) for x, y in ((0, c), (c, 0), (W - c, 0), (W, c), (W, H - c), (W - c, H), (c, H), (0, H - c))]
-    path = QPainterPath()
-    path.addPolygon(QPolygonF(pts))
-    path.closeSubpath()
-    return path, pts
+def _pulse_neon(p, fn, w, col):
+    gl = QColor(col)
+    gl.setAlpha(min(70, col.alpha()))
+    for pw, cc in ((w * 1.8, gl), (w, col)):
+        p.setPen(QPen(cc, pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        fn()
 
 
-def draw_gpu_neon_icon(p, x, y, k, color, fan_angle, phase):
-    """Ekran kartı 3D, neon çizgi dili (x, y sol üst; k ölçek): ışıyan tel kafes kasa, düz alt kenar,
-    üst kenarda akan ışık; dolu kavisli kanatlı üç fan (ortadaki ters döner), yüzeyde dikey ortalı."""
-    green, c_mid, c_dark, c_deep, c_blade = icon_palette(color)
-    W, H, T = GPU_W, GPU_H, GPU_T
-    ddx, ddy = T * ISO_DX, -T * ISO_DY
-    front, pts = gpu_neon_front()
+def _pulse_grille():
+    """Arka plakadaki ızgara (sağ uç): pahlı çerçeve, eğik yarıklar, ortada yuvarlatılmış pencere."""
+    if not _PULSE_GRILLE:
+        frame = _pulse_poly([(64.0, 3.0), (85.5, 3.0), (85.5, 36.0), (64.0, 36.0), (58.5, 30.5), (58.5, 8.5)])
+        holes = QPainterPath()
+        for i in range(5):
+            u0 = 61.0 + i * 4.8
+            holes.addPolygon(_pulse_poly([(u0, 10.0), (u0 + 3.0, 10.0), (u0 + 5.2, 5.0), (u0 + 2.2, 5.0)]))
+            holes.closeSubpath()
+        holes.addRoundedRect(QRectF(61.0, 12.0, 22.8, 10.0), 1.6, 1.6)
+        for i in range(5):
+            u0 = 59.6 + i * 4.9
+            holes.addPolygon(_pulse_poly([(u0, 33.5), (u0 + 3.0, 33.5), (u0 + 6.0, 24.5), (u0 + 3.0, 24.5)]))
+            holes.closeSubpath()
+        inner = QPainterPath()
+        inner.addPolygon(frame)
+        inner.closeSubpath()
+        holes = holes.intersected(QTransform().translate(0.6, 0).map(inner))
+        _PULSE_GRILLE.extend((frame, holes))
+    return _PULSE_GRILLE
 
-    def neon(fn, w):
-        gl = QColor(green)
-        gl.setAlpha(70)
-        for pw, col in ((w * 1.8, gl), (w, green)):
-            p.setPen(QPen(col, pw, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            fn()
 
-    p.save()
-    p.translate(x, y)
-    p.scale(k, k)
-    p.translate(0, -ddy)
-    fill = QColor(c_deep)
-    fill.setAlpha(150)
-    back = front.translated(ddx, ddy)
-    p.setPen(Qt.PenStyle.NoPen)
+def _pulse_blades(p, fcx, cy, R, fan_angle, fdir, green):
+    fill = QColor(green)
+    fill.setAlpha(90)
+    p.setPen(QPen(green, 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
     p.setBrush(fill)
-    p.drawPath(back)
-    p.drawPath(front)
+    for b in range(7):
+        a0 = math.radians(fan_angle * fdir + b * (360.0 / 7))
+        a1, a2, a3, a4 = a0 + fdir * 0.55, a0 + fdir * 0.95, a0 + fdir * 0.35, a0 - fdir * 0.15
+        bl = QPainterPath(QPointF(fcx + math.cos(a0) * R * 0.3, cy + math.sin(a0) * R * 0.3))
+        bl.quadTo(QPointF(fcx + math.cos(a1) * R * 0.7, cy + math.sin(a1) * R * 0.7),
+                  QPointF(fcx + math.cos(a2) * R * 0.95, cy + math.sin(a2) * R * 0.95))
+        bl.quadTo(QPointF(fcx + math.cos(a3) * R * 0.95, cy + math.sin(a3) * R * 0.95),
+                  QPointF(fcx + math.cos(a4) * R * 0.32, cy + math.sin(a4) * R * 0.32))
+        bl.closeSubpath()
+        p.drawPath(bl)
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.setOpacity(0.55)
-    neon(lambda: p.drawPath(back), 1.0)
-    p.setOpacity(1.0)
-    corners = [c for c in pts if c.y() <= 0.01 or c.x() >= W - 0.01]
-    neon(lambda: [p.drawLine(c, QPointF(c.x() + ddx, c.y() + ddy)) for c in corners], 1.0)
-    # üst kenarda akan ışık
-    hl = (phase * 0.3) % 1.0
-    g = QLinearGradient(0, 0, W, 0)
-    lo = QColor(green)
-    lo.setAlpha(40)
-    g.setColorAt(0.0, lo)
-    g.setColorAt(max(0.0, hl - 0.18), lo)
-    g.setColorAt(hl, QColor(green.red(), green.green(), green.blue(), 255))
-    g.setColorAt(min(1.0, hl + 0.18), lo)
-    g.setColorAt(1.0, lo)
-    p.setPen(QPen(QBrush(g), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-    p.drawLine(QPointF(4.0 + ddx * 0.5, ddy * 0.5), QPointF(W - 4.0 + ddx * 0.5, ddy * 0.5))
-    neon(lambda: p.drawPath(front), 1.6)
-    # fanlar: halka + 7 dolu kavisli kanat + göbek
-    R, cy = GPU_FAN_R, H / 2.0
-    blade_fill = QColor(green)
-    blade_fill.setAlpha(90)
-    for fcx, fdir in GPU_FANS:
-        neon(lambda: p.drawEllipse(QPointF(fcx, cy), R + 1.2, R + 1.2), 1.2)
-        p.setPen(QPen(green, 0.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.setBrush(blade_fill)
-        for b in range(7):
-            a0 = math.radians(fan_angle * fdir + b * (360.0 / 7))
-            a1, a2, a3 = a0 + fdir * 0.55, a0 + fdir * 0.95, a0 + fdir * 0.35
-            a4 = a0 - fdir * 0.15
-            bl = QPainterPath(QPointF(fcx + math.cos(a0) * R * 0.3, cy + math.sin(a0) * R * 0.3))
-            bl.quadTo(QPointF(fcx + math.cos(a1) * R * 0.7, cy + math.sin(a1) * R * 0.7),
-                      QPointF(fcx + math.cos(a2) * R * 0.95, cy + math.sin(a2) * R * 0.95))
-            bl.quadTo(QPointF(fcx + math.cos(a3) * R * 0.95, cy + math.sin(a3) * R * 0.95),
-                      QPointF(fcx + math.cos(a4) * R * 0.32, cy + math.sin(a4) * R * 0.32))
-            bl.closeSubpath()
-            p.drawPath(bl)
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(green, 1.0))
-        p.drawEllipse(QPointF(fcx, cy), R * 0.3, R * 0.3)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(green)
-        p.drawEllipse(QPointF(fcx, cy), 1.3, 1.3)
-        p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(green, 1.0))
+    p.drawEllipse(QPointF(fcx, cy), R * 0.3, R * 0.3)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawEllipse(QPointF(fcx, cy), 1.3, 1.3)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _pulse_face_top(p, pal, fan_angle, phase):
+    """Arka plaka (u, w): ızgara, kırmızı nabız çizgisi, PULSE, AMD RADEON, güç soketi yuvası."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    L, D = PULSE_L, PULSE_D
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_dark)
+    p.drawRect(QRectF(0, 0, L, D))
+    frame, holes = _pulse_grille()
+    p.setBrush(c_deep)
+    p.drawPath(holes)
+    p.save()
+    p.setClipPath(holes, Qt.ClipOperation.IntersectClip)
+    p.setPen(QPen(c_mid, 0.35))
+    uu = 55.0
+    while uu < 86.0:
+        p.drawLine(QPointF(uu, 3.0), QPointF(uu, 36.0))
+        uu += 0.7
+    p.setPen(QPen(green, 0.8))
+    for w in (15.0, 19.0):
+        p.drawLine(QPointF(60.0, w), QPointF(84.0, w))
     p.restore()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(QPen(c_mid, 0.7))
+    p.drawPath(holes)
+    _pulse_neon(p, lambda: p.drawPolygon(frame), 1.1, green)
+    p.setPen(QPen(c_mid, 0.5))
+    p.setBrush(c_deep)
+    for u, w in ((83.6, 4.9), (83.6, 34.1)):
+        p.drawEllipse(QPointF(u, w), 0.9, 0.9)
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    beat = 0.55 + 0.45 * max(0.0, math.sin(phase * 2.2)) ** 6
+    zig = QPainterPath(QPointF(2.0, 10.5))
+    for u, w in ((12.0, 10.5), (15.0, 5.0), (18.0, 12.0), (21.5, 2.8), (24.5, 9.5), (27.0, 7.5), (31.0, 7.5)):
+        zig.lineTo(QPointF(u, w))
+    zc = QColor(PULSE_RED)
+    zc.setAlphaF(beat)
+    _pulse_neon(p, lambda: p.drawPath(zig), 0.9, zc)
+    p.setFont(icon_font(5.6))
+    p.setPen(green)
+    p.drawText(QRectF(5.0, 14.0, 26.0, 8.5), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "PULSE")
+    p.setFont(icon_font(4.8))
+    aw = p.fontMetrics().horizontalAdvance("AMD")
+    p.drawText(QRectF(34.0, 10.6, aw + 1.0, 6.2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "AMD")
+    lg, ax, ay = 3.8, 34.0 + aw + 1.0, 11.8
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(green)
+    p.drawPolygon(_pulse_poly([(ax + lg * u, ay + lg * v) for u, v in
+                               ((0, 0), (1, 0), (1, 1), (0.72, 0.72), (0.72, 0.28), (0.28, 0.28))]))
+    p.drawPolygon(_pulse_poly([(ax + lg * u, ay + lg * v) for u, v in
+                               ((0.28, 0.40), (0.60, 0.40), (0.60, 0.72), (0.28, 1.0), (0.0, 1.0), (0.0, 0.72))]))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setFont(icon_font(3.9))
+    p.setPen(green)
+    p.drawText(QRectF(34.0, 16.8, 24.0, 5.6), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "RADEON")
+    p.setPen(QPen(c_mid, 0.6))
+    p.setBrush(c_deep)
+    for i in range(6):
+        u = 6.0 + i * 3.8
+        p.drawPolygon(_pulse_poly([(u, 33.5), (u + 1.8, 33.5), (u + 3.6, 27.5), (u + 1.8, 27.5)]))
+    p.setPen(QPen(c_mid, 0.5))
+    for u, w in ((3.0, 35.5), (47.0, 35.5), (3.0, 3.5)):
+        p.drawEllipse(QPointF(u, w), 0.9, 0.9)
+    p.setPen(QPen(green, 0.9))
+    p.setBrush(c_deep)
+    p.drawRect(QRectF(PULSE_CONN_U, D - 6.0, 12.0, 6.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _pulse_face_bottom(p, pal, fan_angle, phase):
+    """Fan yüzü (u aynalı, w): kenar çizgileri, ara aksanlar, üç fan."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    L, D = PULSE_L, PULSE_D
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_dark)
+    p.drawRect(QRectF(0, 0, L, D))
+    p.setPen(QPen(c_mid, 0.7))
+    p.drawLine(QPointF(2.5, 2.5), QPointF(L - 2.5, 2.5))
+    p.drawLine(QPointF(2.5, D - 2.5), QPointF(L - 2.5, D - 2.5))
+    p.setPen(QPen(green, 0.9, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+    p.setBrush(c_blade)
+    for (c0, _ra, _a), (c1, _rb, _b) in zip(PULSE_FANS, PULSE_FANS[1:]):
+        m = (c0 + c1) / 2.0
+        p.drawPolygon(_pulse_poly([(m - 0.2, 3.6), (m + 1.6, 3.6), (m + 0.4, 8.0), (m - 1.4, 8.0)]))
+        p.drawPolygon(_pulse_poly([(m - 0.4, D - 8.0), (m + 1.4, D - 8.0), (m + 0.2, D - 3.6), (m - 1.6, D - 3.6)]))
+    cy = D / 2.0
+    for fcx, R, fdir in PULSE_FANS:
+        p.setBrush(c_deep)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawEllipse(QPointF(fcx, cy), R + 1.2, R + 1.2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        _pulse_neon(p, lambda: p.drawEllipse(QPointF(fcx, cy), R + 1.2, R + 1.2), 1.2, green)
+        _pulse_blades(p, fcx, cy, R, fan_angle, fdir, green)
+
+
+def _pulse_face_front(p, pal, fan_angle, phase):
+    """Üst kenar (u, aşağı): SAPPHIRE paneli, açık soğutucu kanatçıkları, RADEON, güç soketi."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    L, T = PULSE_L, PULSE_T
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_dark)
+    p.drawRect(QRectF(0, 0, L, T))
+    p.setPen(QPen(c_mid, 0.5))
+    p.drawLine(QPointF(0.0, 1.3), QPointF(L, 1.3))           # arka plaka ile soğutucu arası
+    panel = QRectF(1.6, 3.0, 14.4, T - 6.0)
+    p.setBrush(c_deep)
+    p.setPen(QPen(c_mid, 0.7))
+    p.drawRoundedRect(panel, 1.0, 1.0)
+    p.setFont(icon_font(1.6, QFont.Weight.Bold))
+    p.setPen(c_mid)
+    p.drawText(panel, Qt.AlignmentFlag.AlignCenter, "SAPPHIRE")
+    fin = QRectF(17.5, 2.4, 55.0, T - 4.8)
+    p.setPen(QPen(c_mid, 0.45))
+    xx = fin.x() + 0.5
+    while xx < fin.right():
+        p.drawLine(QPointF(xx, fin.y()), QPointF(xx, fin.bottom()))
+        xx += 0.85
+    p.setPen(QPen(c_mid, 0.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(fin)
+    p.setFont(icon_font(1.7, QFont.Weight.Bold))
+    p.setPen(c_mid)
+    p.drawText(QRectF(74.0, 3.0, 12.5, T - 6.0), Qt.AlignmentFlag.AlignCenter, "RADEON")
+    cu = PULSE_CONN_U
+    p.setPen(QPen(green, 0.9))
+    p.setBrush(c_deep)
+    p.drawRect(QRectF(cu, 0.0, 12.0, 4.6))
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_mid)
+    for i in range(6):
+        p.drawRect(QRectF(cu + 1.2 + i * 1.8, 0.9, 1.0, 1.0))
+        p.drawRect(QRectF(cu + 1.2 + i * 1.8, 2.7, 1.0, 1.0))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+
+
+def _pulse_face_back(p, pal, fan_angle, phase):
+    """PCIe kenarı (u aynalı, aşağı): arka plaka, PCB şeridi ve altın kontaklar, soğutucu kanatçıkları."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    L, T = PULSE_L, PULSE_T
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_dark)
+    p.drawRect(QRectF(0, 0, L, T))
+    p.setBrush(c_deep)
+    p.setPen(QPen(c_mid, 0.5))
+    p.drawRect(QRectF(1.0, 1.5, L - 2.0, 1.7))                # PCB
+    gold = QColor(232, 186, 74, 220)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(gold)
+    a = L - 30.0
+    while a < L - 5.0:                                         # PCIe x16 kontakları (I/O ucuna yakın)
+        if not (L - 24.6 < a < L - 23.4):                      # tırnak boşluğu
+            p.drawRect(QRectF(a, 1.7, 0.4, 1.3))
+        a += 0.75
+    p.setPen(QPen(c_mid, 0.4))
+    xx = 3.0
+    while xx < L - 3.0:
+        p.drawLine(QPointF(xx, 4.6), QPointF(xx, T - 2.4))
+        xx += 0.85
+    p.setPen(QPen(c_mid, 0.7))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRect(QRectF(2.0, 4.2, L - 4.0, T - 6.2))
+    p.drawLine(QPointF(0.0, T - 1.4), QPointF(L, T - 1.4))
+
+
+def _pulse_face_right(p, pal, fan_angle, phase):
+    """Uç kapak (I/O'nun karşısı): havalandırma çizgileri."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    D, T = PULSE_D, PULSE_T
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_deep)
+    p.drawRect(QRectF(0, 0, D, T))
+    p.setPen(QPen(c_mid, 0.5))
+    p.drawLine(QPointF(0.0, 1.3), QPointF(D, 1.3))
+    p.setPen(QPen(c_mid, 0.6))
+    for i in range(5):
+        yy = 3.4 + i * 2.4
+        p.drawLine(QPointF(5.0, yy), QPointF(D - 5.0, yy))
+
+
+def _pulse_face_left(p, pal, fan_angle, phase):
+    """I/O braketi: HDMI + 3 DisplayPort, havalandırma yarıkları."""
+    green, c_mid, c_dark, c_deep, c_blade = pal
+    D, T = PULSE_D, PULSE_T
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_dark)
+    p.drawRect(QRectF(0, 0, D, T))
+    p.setPen(QPen(c_mid, 0.8))
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.drawRoundedRect(QRectF(0.7, 0.7, D - 1.4, T - 1.4), 0.8, 0.8)
+    p.setPen(QPen(green, 0.7))
+    p.setBrush(c_deep)
+    x = 3.5
+    for kind in ("hdmi", "dp", "dp", "dp"):
+        w = 4.8 if kind == "hdmi" else 5.4
+        y0, y1 = 2.8, 6.6
+        if kind == "hdmi":
+            pts = [(x, y0), (x + w, y0), (x + w, y1 - 1.0), (x + w - 0.9, y1), (x + 0.9, y1), (x, y1 - 1.0)]
+        else:
+            pts = [(x, y0), (x + w, y0), (x + w, y1), (x + 1.2, y1), (x, y1 - 1.2)]
+        p.drawPolygon(_pulse_poly(pts))
+        x += w + 1.4
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(c_deep)
+    for row in range(3):                                       # havalandırma yarıkları
+        yy = 8.4 + row * 2.2
+        xx = 3.0 + (row % 2) * 1.6
+        while xx + 2.6 < D - 2.0:
+            p.drawRoundedRect(QRectF(xx, yy, 2.6, 1.2), 0.6, 0.6)
+            xx += 3.4
+    xx = x + 1.0
+    while xx + 1.2 < D - 2.0:
+        p.drawRoundedRect(QRectF(xx, 2.8, 1.2, 3.8), 0.6, 0.6)
+        xx += 2.0
+
+
+# (ad, kökeni, a ekseni, b ekseni, a boyu, b boyu, çizici) — kart yerel ekseni (u uzunluk, h kalınlık, w yükseklik)
+PULSE_FACES = (
+    ("top", (0.0, PULSE_T, 0.0), (1, 0, 0), (0, 0, 1), PULSE_L, PULSE_D, _pulse_face_top),
+    ("bottom", (PULSE_L, 0.0, 0.0), (-1, 0, 0), (0, 0, 1), PULSE_L, PULSE_D, _pulse_face_bottom),
+    ("front", (0.0, PULSE_T, PULSE_D), (1, 0, 0), (0, -1, 0), PULSE_L, PULSE_T, _pulse_face_front),
+    ("back", (PULSE_L, PULSE_T, 0.0), (-1, 0, 0), (0, -1, 0), PULSE_L, PULSE_T, _pulse_face_back),
+    ("right", (PULSE_L, PULSE_T, PULSE_D), (0, 0, -1), (0, -1, 0), PULSE_D, PULSE_T, _pulse_face_right),
+    ("left", (0.0, PULSE_T, 0.0), (0, 0, 1), (0, -1, 0), PULSE_D, PULSE_T, _pulse_face_left),
+)
+
+
+def _pulse_cables():
+    """Güç soketinden çıkıp aşağı kıvrılan 6 kablo (kart yerel koordinatında örnek noktalar)."""
+    L, T, D, cu = PULSE_L, PULSE_T, PULSE_D, PULSE_CONN_U
+    out = []
+    for i in range(6):
+        sx = cu + 1.7 + i * 1.8
+        p0 = (sx, T - 2.3, D)
+        p1 = (sx, T - 2.3, D + 5.5)
+        p2 = (sx - 1.5 - i * 0.3, T - 10.0, D + 6.5 + i * 0.25)
+        p3 = (sx - 4.0 - i * 0.5, -9.0, D + 5.0 + i * 0.25)
+        pts = []
+        for s in range(19):
+            t = s / 18.0
+            m = 1.0 - t
+            pts.append(tuple(m * m * m * a + 3 * m * m * t * b + 3 * m * t * t * c + t * t * t * d
+                             for a, b, c, d in zip(p0, p1, p2, p3)))
+        out.append(pts)
+    return out
+
+
+_PULSE_CABLES = _pulse_cables()
+
+
+def pulse_rotator(yaw, pitch):
+    """Kart yerel noktası -> (ekran x, ekran y, derinlik); kart merkezde, ortografik."""
+    cy_, sy_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
+    cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+
+    def lin(v):
+        x, y, z = v
+        x1, z1 = x * cy_ + z * sy_, -x * sy_ + z * cy_
+        y2, z2 = y * cp - z1 * sp, y * sp + z1 * cp
+        return x1, -y2, z2
+
+    def pt(v):
+        return lin((v[0] - PULSE_L / 2.0, v[1] - PULSE_T / 2.0, v[2] - PULSE_D / 2.0))
+
+    return lin, pt
+
+
+def draw_pulse_3d(p, box, color, yaw, pitch, fan_angle, phase, kmax=2.4):
+    """Sapphire PULSE RX 9070 XT, gerçek 3B kutu: altı yüz ayrı çizilip döndürülmüş kutuya giydirilir
+    (görünmeyen yüzler atlanır), kenarlar neon. Güç soketi ve kablolar kartın üst kenarında sabittir.
+    Kart, kutunun (box) içine sığdırılır; alt kenarı kutunun altına oturur. Ekrandaki sınır kutusunu döndürür."""
+    pal = icon_palette(color)
+    green = pal[0]
+    lin, pt = pulse_rotator(yaw, pitch)
+    L, T, D = PULSE_L, PULSE_T, PULSE_D
+    corners = [(u, h, w) for u in (0.0, L) for h in (0.0, T) for w in (0.0, D)]
+    fitpts = [pt(c) for c in corners] + [pt(c[i]) for c in (_PULSE_CABLES[0], _PULSE_CABLES[-1]) for i in (0, 6, 10)]
+    xs, ys = [a[0] for a in fitpts], [a[1] for a in fitpts]
+    bw, bh = max(xs) - min(xs), max(ys) - min(ys)
+    k = min(kmax, box.width() / max(1.0, bw), box.height() / max(1.0, bh))
+    ox = box.center().x() - (min(xs) + max(xs)) / 2.0 * k
+    oy = box.bottom() - max(ys) * k
+
+    def scr(v):
+        a = pt(v)
+        return QPointF(ox + a[0] * k, oy + a[1] * k)
+
+    vis = []
+    for name, o, ea, eb, sa, sb, fn in PULSE_FACES:
+        nx = ea[1] * eb[2] - ea[2] * eb[1]
+        ny = ea[2] * eb[0] - ea[0] * eb[2]
+        nz = ea[0] * eb[1] - ea[1] * eb[0]
+        nzs = lin((-nx, -ny, -nz))[2]
+        if nzs > 1e-3:
+            vis.append((name, o, ea, eb, sa, sb, fn, nzs))
+    front_vis = any(v[0] == "front" for v in vis)
+
+    def cables():
+        for pts in _PULSE_CABLES:
+            sp_ = [scr(c) for c in pts]
+            n = len(sp_) - 1
+            for i in range(n):
+                fade = 1.0 if i < n * 0.55 else max(0.0, 1.0 - (i - n * 0.55) / (n * 0.45))
+                dk = QColor(pal[3])
+                dk.setAlphaF(fade)
+                gc = QColor(green)
+                gc.setAlphaF(fade)
+                for col, wd in ((dk, 1.5), (gc, 0.5)):
+                    p.setPen(QPen(col, wd * k, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                    p.drawLine(sp_[i], sp_[i + 1])
+
+    if not front_vis:
+        cables()
+    for name, o, ea, eb, sa, sb, fn, nzs in vis:
+        o2, a2, b2 = pt(o), lin(ea), lin(eb)
+        tf = QTransform(a2[0] * k, a2[1] * k, b2[0] * k, b2[1] * k, ox + o2[0] * k, oy + o2[1] * k)
+        p.save()
+        p.setTransform(tf, True)
+        p.setClipRect(QRectF(0, 0, sa, sb), Qt.ClipOperation.IntersectClip)
+        fn(p, pal, fan_angle, phase)
+        shade = int(120 * (1.0 - nzs) ** 1.5)
+        if shade > 0:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, shade))
+            p.drawRect(QRectF(0, 0, sa, sb))
+        p.restore()
+    # neon kenarlar: görünen yüzlerin kenarları (her kenar bir kez)
+    edges = {}
+    for name, o, ea, eb, sa, sb, fn, nzs in vis:
+        c = [tuple(o[i] + ea[i] * a + eb[i] * b for i in range(3)) for a, b in ((0, 0), (sa, 0), (sa, sb), (0, sb))]
+        for i in range(4):
+            e = (c[i], c[(i + 1) % 4])
+            key = tuple(sorted((tuple(round(v, 3) for v in e[0]), tuple(round(v, 3) for v in e[1]))))
+            edges[key] = e
+    lines = [(scr(a), scr(b)) for a, b in edges.values()]
+    _pulse_neon(p, lambda: [p.drawLine(a, b) for a, b in lines], 1.2 * k, green)
+    if front_vis:
+        cables()
+    return QRectF(ox + min(xs) * k, oy + min(ys) * k, bw * k, bh * k)
 
 
 RAM_ISO_T, RAM_ISO_GAP = 2.6, 30.0
@@ -7877,10 +8190,18 @@ class FullscreenDash(QWidget):
         self.fan_angle = 0.0
         self._xf = (0.0, 0.0, 1.0)          # (ofset x, ofset y, ölçek) — mantıksal 1920x1080 -> pencere
         self.ART_RECTS = (QRectF(1822, 50, 48, 48),      # yenile düğmesi (dönerken)
-                          QRectF(836, 186, 300, 130),    # GPU kartı görseli
+                          QRectF(832, 172, 268, 162),    # GPU kartı görseli (3B, döndürülebilir)
                           QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
                           QRectF(1116, 728, 236, 180),   # RAM modülleri
                           QRectF(836, 724, 244, 140))    # PSU
+        self.GPU_BOX = QRectF(842, 188, 248, 134)         # 3B kartın sığdırıldığı kutu (alt kenar = zemin)
+        self.gpu_yaw, self.gpu_pitch = PULSE_YAW0, PULSE_PITCH0
+        try:
+            yv, pv = str(hud.settings.value("dash_gpu_view", "") or "").split(",")
+            self.gpu_yaw, self.gpu_pitch = float(yv), float(pv)
+        except Exception:
+            pass
+        self._gpu_drag = None
         self.top_apps = TopAppsSampler()
         self.psu_fan_angle = 0.0
         self.anim_timer = QTimer(self)
@@ -8047,8 +8368,42 @@ class FullscreenDash(QWidget):
                 return True
         return False
 
+    def _gpu_rotate_press(self, e, lp):
+        ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        if self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp) and (
+                e.button() == Qt.MouseButton.MiddleButton or (e.button() == Qt.MouseButton.LeftButton and ctrl)):
+            self._gpu_drag = (lp, self.gpu_yaw, self.gpu_pitch)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            return True
+        return False
+
+    def _gpu_redraw(self):
+        ox, oy, sc = self._xf
+        r = self.ART_RECTS[1]
+        self.update(QRectF(ox + r.x() * sc, oy + r.y() * sc, r.width() * sc, r.height() * sc)
+                    .toAlignedRect().adjusted(-2, -2, 2, 2))
+
+    def _gpu_save_view(self):
+        if "--snapshot" not in sys.argv:
+            try:
+                self.hud.settings.setValue("dash_gpu_view", f"{self.gpu_yaw:.1f},{self.gpu_pitch:.1f}")
+            except Exception:
+                pass
+
+    def mouseReleaseEvent(self, e):
+        if self._gpu_drag is not None:
+            self._gpu_drag = None
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self._gpu_save_view()
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
+
     def mousePressEvent(self, e):
         lp = self._logical(e.position())
+        if self._gpu_rotate_press(e, lp):
+            e.accept()
+            return
         if e.button() == Qt.MouseButton.LeftButton:
             btn = getattr(self, "_refresh_btn", None)
             if btn is not None and btn.contains(lp):
@@ -8084,6 +8439,13 @@ class FullscreenDash(QWidget):
 
     def mouseMoveEvent(self, e):
         lp = self._logical(e.position())
+        if self._gpu_drag is not None:
+            p0, y0, x0 = self._gpu_drag
+            self.gpu_yaw = (y0 + (lp.x() - p0.x()) * 0.5 + 180.0) % 360.0 - 180.0
+            self.gpu_pitch = (x0 + (lp.y() - p0.y()) * 0.5 + 180.0) % 360.0 - 180.0
+            self._gpu_redraw()
+            e.accept()
+            return
         hov = bool(getattr(self, "_refresh_btn", None) is not None and self._refresh_btn.contains(lp))
         mhov = bool(getattr(self, "_mode_btn", None) is not None and self._mode_btn.contains(lp))
         if (hov, mhov) != (getattr(self, "_refresh_hover", False), getattr(self, "_mode_hover", False)):
@@ -8098,6 +8460,12 @@ class FullscreenDash(QWidget):
 
     def mouseDoubleClickEvent(self, e):
         lp = self._logical(e.position())
+        if e.button() == Qt.MouseButton.MiddleButton:       # orta tuşa çift tık: kartı ilk açısına döndür
+            if self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp):
+                self.gpu_yaw, self.gpu_pitch = PULSE_YAW0, PULSE_PITCH0
+                self._gpu_save_view()
+                self._gpu_redraw()
+            return
         if self._on_button(lp) or any(rect.contains(lp) for rect, _n, _p in self._app_rows):
             return
         self.hud.toggle_full_dash(False)
@@ -8611,7 +8979,8 @@ class FullscreenDash(QWidget):
         else:
             mod = "AltGr" if IS_WIN else "Ctrl+Alt"
             hint = (f"{mod}+R: ölçümü sıfırla   ·   {mod}+D: pano   ·   Ctrl+Shift+R: HUD   ·   "
-                    "Esc · çift tık: kapat   ·   F11: pencere   ·   programa sağ tık: görev")
+                    "Esc · çift tık: kapat   ·   F11: pencere   ·   programa sağ tık: görev   ·   "
+                    "GPU: orta tuş / Ctrl+sürükle döndür")
             self._text(p, QRectF(28, 1020, 1180, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
         if hud.sync is not None:
             try:
@@ -8625,10 +8994,11 @@ class FullscreenDash(QWidget):
 
     # --- donanım görselleri (mini animasyonlu) -------------------------------------------
     def _draw_gpu_art(self, p, cx, top, acc, load):
-        """3D neon ekran kartı; fanlar RPM'e göre döner, altında yük ışıması."""
-        k = 2.45
-        w, h = 88 * k, 38 * k
-        glow = QRadialGradient(QPointF(cx, top + h * 0.55), w * 0.55)
+        """3B Sapphire PULSE kartı (orta tuş / Ctrl + sol tuşla sürükleyip döndürülür); fanlar RPM'e göre
+        döner, altında yük ışıması."""
+        box = self.GPU_BOX
+        c = box.center()
+        glow = QRadialGradient(c, box.width() * 0.5)
         ga = QColor(acc)
         ga.setAlpha(int(18 + 70 * max(0.0, min(100.0, float(load or 0))) / 100.0
                         * (0.8 + 0.2 * math.sin(self.phase * 2.0))))
@@ -8636,12 +9006,9 @@ class FullscreenDash(QWidget):
         glow.setColorAt(1.0, QColor(0, 0, 0, 0))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(glow))
-        p.drawEllipse(QPointF(cx, top + h * 0.55), w * 0.55, h * 0.75)
-        k = 2.2
-        gw, gh = gpu_neon_size()
-        x0 = cx - gw * k / 2
-        draw_ground(p, x0 - 14, x0 + gw * k + 14, top + gh * k + 1, acc, gw * k * 0.9)
-        draw_gpu_neon_icon(p, x0, top, k, acc, self.fan_angle, self.phase)
+        p.drawEllipse(c, box.width() * 0.5, box.height() * 0.55)
+        draw_ground(p, box.left() + 4, box.right() - 4, box.bottom(), acc, box.width() * 0.8)
+        draw_pulse_3d(p, box.adjusted(0, 0, 0, -3), acc, self.gpu_yaw, self.gpu_pitch, self.fan_angle, self.phase)
 
     def _glow(self, p, cx, cy, rx, ry, color, strength):
         glow = QRadialGradient(QPointF(cx, cy), max(rx, ry))
