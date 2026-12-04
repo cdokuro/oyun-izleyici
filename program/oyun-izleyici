@@ -6231,14 +6231,38 @@ class HudWindow(QWidget):
         ])
         p.drawPolygon(poly)
 
-    def _draw_thermometer_icon(self, p: QPainter, cx, cy, size, green):
+    def _draw_temp_row(self, p, rx, y, rw, celsius, green, track, hs=None):
+        """Sıcaklık satırı: dolum seviyesi gösteren termometre, iri değer (75 / 85 °C'de kehribar / kırmızı,
+        her temada), altında ince 0-100 °C çubuğu; isteğe bağlı sağda Hot Spot."""
+        col = hot_color(celsius, green)
+        self._draw_thermometer_icon(p, rx + 14, y + 18, 13, col, celsius)
+        p.setFont(self._font(18))
+        p.setPen(col if celsius is not None else QColor(150, 150, 150))
+        p.drawText(QRectF(rx + 36, y, rw - 36, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                   "— °C" if celsius is None else f"{celsius} °C")
+        if hs:
+            p.setFont(self._font(10))
+            p.setPen(hs[1])
+            p.drawText(QRectF(rx + 96, y, rw - 92, 30), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, hs[0])
+        bar = QRectF(rx + 36, y + 34, rw - 40, 4)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(track)
+        p.drawRoundedRect(bar, 2, 2)
+        if celsius:
+            fill = QRectF(bar.x(), bar.y(), bar.width() * max(0.04, min(1.0, celsius / 100.0)), bar.height())
+            p.setBrush(col)
+            p.drawRoundedRect(fill, 2, 2)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+    def _draw_thermometer_icon(self, p: QPainter, cx, cy, size, green, celsius=None):
         p.setPen(QPen(green, 2.2))
         p.setBrush(green)
         bulb_r = size * 0.38
         p.drawEllipse(QPointF(cx, cy + size * 0.42), bulb_r, bulb_r)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRoundedRect(QRectF(cx - size * 0.2, cy - size * 0.85, size * 0.4, size * 1.15), 3, 3)
-        p.drawLine(QPointF(cx, cy + size * 0.3), QPointF(cx, cy - size * 0.35))
+        lvl = 0.55 if celsius is None else max(0.1, min(1.0, celsius / 100.0))   # cıva seviyesi sıcaklığı izler
+        p.drawLine(QPointF(cx, cy + size * 0.3), QPointF(cx, cy + size * 0.3 - size * 0.95 * lvl))
 
     def _draw_gauge_icon(self, p: QPainter, cx, cy, r, green):
         pen = QPen(green, 2.6)
@@ -6563,8 +6587,8 @@ class HudWindow(QWidget):
         p.setFont(f_fan_rpm)
         p.drawText(QRectF(rx, 30, 74, 22), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{t.fan_rpm} RPM")
 
-        # 3-Fan MSI Trio tarzı GPU ikonu (sağa yaslı, RPM yazısıyla asla çakışmaz)
-        self._draw_gpu_3fan_icon(p, col_split + 80, 10, 88, 38, green, t.fan_angle)
+        # Sapphire PULSE fan yüzü (sağa yaslı, RPM yazısıyla çakışmaz; ortadaki fan ters döner, 0 RPM'de durur)
+        draw_pulse_fan_face(p, col_split + 80, 9, 88, 39, green, t.fan_angle)
 
         # Divider under fan header
         p.setPen(QPen(grid_col, 2))
@@ -6586,16 +6610,13 @@ class HudWindow(QWidget):
         p.setPen(green)
         p.drawText(QRectF(rx + 36, 112, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— W" if t.gpu_watt is None else f"{t.gpu_watt} W")
 
-        # 3) GPU Temp (+ Hot Spot sağa hizalı)
-        self._draw_thermometer_icon(p, rx + 14, 176, 13, green)
-        p.setPen(temp_color(t.gpu_temp, white, warm))
-        p.drawText(QRectF(rx + 36, 160, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— °C" if t.gpu_temp is None else f"{t.gpu_temp} °C")
+        # 3) GPU Temp (+ Hot Spot sağa hizalı, altında 0-100 °C çubuğu)
+        hs = None
         if t.gpu_hotspot is not None:
-            p.setFont(self._font(10))
-            hs_col = QColor(231, 76, 60) if t.gpu_hotspot >= 95 else (QColor(253, 188, 75) if t.gpu_hotspot >= 86 else green)
-            p.setPen(hs_col)
-            p.drawText(QRectF(rx + 96, 160, rw - 92, 32), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"HS {t.gpu_hotspot}°")
-            p.setFont(f_stat)
+            hs = (f"HS {t.gpu_hotspot}°", QColor(231, 76, 60) if t.gpu_hotspot >= 95
+                  else (QColor(253, 188, 75) if t.gpu_hotspot >= 86 else green))
+        self._draw_temp_row(p, rx, 158, rw, t.gpu_temp, green, green_dim, hs)
+        p.setFont(f_stat)
 
         # 4) GPU MHz
         self._draw_gauge_icon(p, rx + 14, 226, 12, green)
@@ -6776,10 +6797,9 @@ class HudWindow(QWidget):
         p.setPen(green)
         p.drawText(QRectF(rx + 36, y_r3 + 68, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— W" if t.cpu_watt is None else f"{t.cpu_watt} W")
 
-        # 3) CPU Temp
-        self._draw_thermometer_icon(p, rx + 14, y_r3 + 140, 13, green)
-        p.setPen(temp_color(t.cpu_temp, white, warm))
-        p.drawText(QRectF(rx + 36, y_r3 + 124, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— °C" if t.cpu_temp is None else f"{t.cpu_temp} °C")
+        # 3) CPU Temp (altında 0-100 °C çubuğu)
+        self._draw_temp_row(p, rx, y_r3 + 122, rw, t.cpu_temp, green, green_dim)
+        p.setFont(f_stat)
 
         # 4) CPU GHz
         self._draw_gauge_icon(p, rx + 14, y_r3 + 196, 12, green)
@@ -7589,16 +7609,57 @@ def _pulse_cables():
 _PULSE_CABLES = _pulse_cables()
 
 
-def pulse_rotator(yaw, pitch):
-    """Kart yerel noktası -> (ekran x, ekran y, derinlik); kart merkezde, ortografik."""
-    cy_, sy_ = math.cos(math.radians(yaw)), math.sin(math.radians(yaw))
-    cp, sp = math.cos(math.radians(pitch)), math.sin(math.radians(pitch))
+def draw_pulse_fan_face(p, x, y, w, h, color, fan_angle):
+    """HUD ikonu: PULSE kartının fan yüzü, önden düz (88 x 39 birim, x, y, w, h kutusuna oturur)."""
+    pal = icon_palette(color)
+    p.save()
+    p.translate(x, y)
+    p.scale(w / PULSE_L, h / PULSE_D)
+    p.save()
+    p.setClipRect(QRectF(0, 0, PULSE_L, PULSE_D), Qt.ClipOperation.IntersectClip)
+    _pulse_face_bottom(p, pal, fan_angle, 0.0)
+    p.restore()
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    _pulse_neon(p, lambda: p.drawRect(QRectF(0.6, 0.6, PULSE_L - 1.2, PULSE_D - 1.2)), 1.3, pal[0])
+    p.restore()
 
+
+def pulse_mat_mul(a, b):
+    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
+
+
+def pulse_rot_screen(ax, deg):
+    """Ekran eksenine göre dönüş: ax 'y' (dikey eksen, yatay sürükleme) ya da 'x' (yatay eksen, dikey sürükleme)."""
+    c, s_ = math.cos(math.radians(deg)), math.sin(math.radians(deg))
+    if ax == "y":
+        return [[c, 0.0, s_], [0.0, 1.0, 0.0], [-s_, 0.0, c]]
+    return [[1.0, 0.0, 0.0], [0.0, c, -s_], [0.0, s_, c]]
+
+
+def pulse_default_rot():
+    return pulse_mat_mul(pulse_rot_screen("x", PULSE_PITCH0), pulse_rot_screen("y", PULSE_YAW0))
+
+
+def pulse_orthonormal(m):
+    """Birikmiş yuvarlama hatasını temizler (Gram-Schmidt, satırlar)."""
+    r0 = m[0]
+    n0 = math.sqrt(sum(v * v for v in r0)) or 1.0
+    r0 = [v / n0 for v in r0]
+    d = sum(a * b for a, b in zip(m[1], r0))
+    r1 = [a - d * b for a, b in zip(m[1], r0)]
+    n1 = math.sqrt(sum(v * v for v in r1)) or 1.0
+    r1 = [v / n1 for v in r1]
+    r2 = [r0[1] * r1[2] - r0[2] * r1[1], r0[2] * r1[0] - r0[0] * r1[2], r0[0] * r1[1] - r0[1] * r1[0]]
+    return [r0, r1, r2]
+
+
+def pulse_rotator(rot):
+    """Kart yerel noktası -> (ekran x, ekran y, derinlik); kart merkezde, ortografik."""
     def lin(v):
-        x, y, z = v
-        x1, z1 = x * cy_ + z * sy_, -x * sy_ + z * cy_
-        y2, z2 = y * cp - z1 * sp, y * sp + z1 * cp
-        return x1, -y2, z2
+        x = rot[0][0] * v[0] + rot[0][1] * v[1] + rot[0][2] * v[2]
+        y = rot[1][0] * v[0] + rot[1][1] * v[1] + rot[1][2] * v[2]
+        z = rot[2][0] * v[0] + rot[2][1] * v[1] + rot[2][2] * v[2]
+        return x, -y, z
 
     def pt(v):
         return lin((v[0] - PULSE_L / 2.0, v[1] - PULSE_T / 2.0, v[2] - PULSE_D / 2.0))
@@ -7606,21 +7667,22 @@ def pulse_rotator(yaw, pitch):
     return lin, pt
 
 
-def draw_pulse_3d(p, box, color, yaw, pitch, fan_angle, phase, kmax=2.4):
+def draw_pulse_3d(p, box, color, rot, fan_angle, phase, kmax=2.4):
     """Sapphire PULSE RX 9070 XT, gerçek 3B kutu: altı yüz ayrı çizilip döndürülmüş kutuya giydirilir
     (görünmeyen yüzler atlanır), kenarlar neon. Güç soketi ve kablolar kartın üst kenarında sabittir.
-    Kart, kutunun (box) içine sığdırılır; alt kenarı kutunun altına oturur. Ekrandaki sınır kutusunu döndürür."""
+    Dönme merkezi (kartın ortası) kutunun ortasında sabittir; kart her açıda kutuya sığar. Ekrandaki sınırı döndürür."""
     pal = icon_palette(color)
     green = pal[0]
-    lin, pt = pulse_rotator(yaw, pitch)
+    lin, pt = pulse_rotator(rot)
     L, T, D = PULSE_L, PULSE_T, PULSE_D
     corners = [(u, h, w) for u in (0.0, L) for h in (0.0, T) for w in (0.0, D)]
     fitpts = [pt(c) for c in corners] + [pt(c[i]) for c in (_PULSE_CABLES[0], _PULSE_CABLES[-1]) for i in (0, 6, 10)]
     xs, ys = [a[0] for a in fitpts], [a[1] for a in fitpts]
     bw, bh = max(xs) - min(xs), max(ys) - min(ys)
-    k = min(kmax, box.width() / max(1.0, bw), box.height() / max(1.0, bh))
-    ox = box.center().x() - (min(xs) + max(xs)) / 2.0 * k
-    oy = box.bottom() - max(ys) * k
+    hx = max(1.0, max(abs(v) for v in xs))
+    hy = max(1.0, max(abs(v) for v in ys))
+    k = min(kmax, box.width() / (2.0 * hx), box.height() / (2.0 * hy))
+    ox, oy = box.center().x(), box.center().y()
 
     def scr(v):
         a = pt(v)
@@ -8194,14 +8256,16 @@ class FullscreenDash(QWidget):
                           QRectF(1384, 180, 270, 156),   # AM5 işlemci görseli
                           QRectF(1116, 728, 236, 180),   # RAM modülleri
                           QRectF(836, 724, 244, 140))    # PSU
-        self.GPU_BOX = QRectF(842, 188, 248, 134)         # 3B kartın sığdırıldığı kutu (alt kenar = zemin)
-        self.gpu_yaw, self.gpu_pitch = PULSE_YAW0, PULSE_PITCH0
+        self.GPU_BOX = QRectF(842, 186, 248, 136)         # 3B kartın döndüğü kutu (merkez = dönme noktası)
+        self.gpu_rot = pulse_default_rot()
         try:
-            yv, pv = str(hud.settings.value("dash_gpu_view", "") or "").split(",")
-            self.gpu_yaw, self.gpu_pitch = float(yv), float(pv)
+            vals = [float(v) for v in str(hud.settings.value("dash_gpu_rot", "") or "").split(",")]
+            if len(vals) == 9:
+                self.gpu_rot = pulse_orthonormal([vals[0:3], vals[3:6], vals[6:9]])
         except Exception:
             pass
-        self._gpu_drag = None
+        self._gpu_drag = None        # (son nokta, son zaman)
+        self._gpu_vel = (0.0, 0.0)   # derece / kare (bırakınca süzülme)
         self.top_apps = TopAppsSampler()
         self.psu_fan_angle = 0.0
         self.anim_timer = QTimer(self)
@@ -8308,6 +8372,14 @@ class FullscreenDash(QWidget):
         if rpm > 0:   # fan dönüş hızı RPM ile orantılı (görsel amaçlı)
             self.fan_angle = (self.fan_angle + 6.0 + 22.0 * min(1.0, rpm / 3000.0)) % 360.0
         self.psu_fan_angle = (self.psu_fan_angle + 3.0 + 12.0 * min(1.0, (t.psu_watt or 0) / 700.0)) % 360.0
+        vy, vp = self._gpu_vel
+        if self._gpu_drag is None and (vy or vp):
+            self._gpu_turn(vy, vp)
+            vy, vp = vy * 0.9, vp * 0.9
+            if abs(vy) + abs(vp) < 0.08:
+                vy = vp = 0.0
+                self._gpu_save_view()
+            self._gpu_vel = (vy, vp)
         ox, oy, sc = self._xf
         for r in self.ART_RECTS:
             self.update(QRectF(ox + r.x() * sc, oy + r.y() * sc, r.width() * sc, r.height() * sc)
@@ -8368,11 +8440,21 @@ class FullscreenDash(QWidget):
                 return True
         return False
 
+    def _gpu_hit(self, lp):
+        return self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp)
+
+    def _gpu_turn(self, dyaw, dpitch):
+        """Ekrana göre döndür: yatay hareket dikey eksen, dikey hareket yatay eksen etrafında."""
+        r = pulse_mat_mul(pulse_rot_screen("y", dyaw), self.gpu_rot)
+        self.gpu_rot = pulse_orthonormal(pulse_mat_mul(pulse_rot_screen("x", dpitch), r))
+        self._gpu_redraw()
+
     def _gpu_rotate_press(self, e, lp):
         ctrl = bool(e.modifiers() & Qt.KeyboardModifier.ControlModifier)
-        if self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp) and (
+        if self._gpu_hit(lp) and (
                 e.button() == Qt.MouseButton.MiddleButton or (e.button() == Qt.MouseButton.LeftButton and ctrl)):
-            self._gpu_drag = (lp, self.gpu_yaw, self.gpu_pitch)
+            self._gpu_drag = (lp, time.monotonic())
+            self._gpu_vel = (0.0, 0.0)
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
             return True
         return False
@@ -8386,18 +8468,34 @@ class FullscreenDash(QWidget):
     def _gpu_save_view(self):
         if "--snapshot" not in sys.argv:
             try:
-                self.hud.settings.setValue("dash_gpu_view", f"{self.gpu_yaw:.1f},{self.gpu_pitch:.1f}")
+                self.hud.settings.setValue("dash_gpu_rot", ",".join(f"{v:.5f}" for row in self.gpu_rot for v in row))
             except Exception:
                 pass
 
     def mouseReleaseEvent(self, e):
         if self._gpu_drag is not None:
+            if time.monotonic() - self._gpu_drag[1] > 0.08:   # bırakmadan önce durduysa süzülmesin
+                self._gpu_vel = (0.0, 0.0)
             self._gpu_drag = None
-            self.setCursor(Qt.CursorShape.ArrowCursor)
-            self._gpu_save_view()
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self._gpu_hit(self._logical(e.position()))
+                           else Qt.CursorShape.ArrowCursor)
+            if abs(self._gpu_vel[0]) + abs(self._gpu_vel[1]) < 0.3:
+                self._gpu_vel = (0.0, 0.0)
+                self._gpu_save_view()
             e.accept()
             return
         super().mouseReleaseEvent(e)
+
+    def wheelEvent(self, e):
+        lp = self._logical(e.position())
+        if self._gpu_hit(lp):
+            d = e.angleDelta().y() / 120.0
+            self._gpu_vel = (0.0, 0.0)
+            self._gpu_turn(d * 15.0, 0.0)
+            self._gpu_save_view()
+            e.accept()
+            return
+        super().wheelEvent(e)
 
     def mousePressEvent(self, e):
         lp = self._logical(e.position())
@@ -8440,10 +8538,17 @@ class FullscreenDash(QWidget):
     def mouseMoveEvent(self, e):
         lp = self._logical(e.position())
         if self._gpu_drag is not None:
-            p0, y0, x0 = self._gpu_drag
-            self.gpu_yaw = (y0 + (lp.x() - p0.x()) * 0.5 + 180.0) % 360.0 - 180.0
-            self.gpu_pitch = (x0 + (lp.y() - p0.y()) * 0.5 + 180.0) % 360.0 - 180.0
-            self._gpu_redraw()
+            p0, t0 = self._gpu_drag
+            now = time.monotonic()
+            dyaw, dpitch = (lp.x() - p0.x()) * 0.6, (lp.y() - p0.y()) * 0.6
+            if dyaw or dpitch:
+                self._gpu_turn(dyaw, dpitch)
+                dt = max(0.004, now - t0)
+                f = 0.040 / dt                         # kare başına hıza çevir (animasyon 40 ms)
+                vy, vp = self._gpu_vel
+                self._gpu_vel = (0.5 * vy + 0.5 * max(-18.0, min(18.0, dyaw * f)),
+                                 0.5 * vp + 0.5 * max(-18.0, min(18.0, dpitch * f)))
+                self._gpu_drag = (lp, now)
             e.accept()
             return
         hov = bool(getattr(self, "_refresh_btn", None) is not None and self._refresh_btn.contains(lp))
@@ -8454,6 +8559,8 @@ class FullscreenDash(QWidget):
         edges = self._edges_at(e.position())
         if hov or mhov:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
+        elif not edges and self._gpu_hit(lp):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
         else:
             self.setCursor(self._edge_cursor(edges))
         super().mouseMoveEvent(e)
@@ -8461,8 +8568,9 @@ class FullscreenDash(QWidget):
     def mouseDoubleClickEvent(self, e):
         lp = self._logical(e.position())
         if e.button() == Qt.MouseButton.MiddleButton:       # orta tuşa çift tık: kartı ilk açısına döndür
-            if self.GPU_BOX.adjusted(-6, -6, 6, 6).contains(lp):
-                self.gpu_yaw, self.gpu_pitch = PULSE_YAW0, PULSE_PITCH0
+            if self._gpu_hit(lp):
+                self.gpu_rot = pulse_default_rot()
+                self._gpu_vel = (0.0, 0.0)
                 self._gpu_save_view()
                 self._gpu_redraw()
             return
@@ -8980,7 +9088,7 @@ class FullscreenDash(QWidget):
             mod = "AltGr" if IS_WIN else "Ctrl+Alt"
             hint = (f"{mod}+R: ölçümü sıfırla   ·   {mod}+D: pano   ·   Ctrl+Shift+R: HUD   ·   "
                     "Esc · çift tık: kapat   ·   F11: pencere   ·   programa sağ tık: görev   ·   "
-                    "GPU: orta tuş / Ctrl+sürükle döndür")
+                    "GPU: orta tuş / Ctrl+sürükle, tekerlek: döndür")
             self._text(p, QRectF(28, 1020, 1180, 40), hint, 11, self.c_dim, weight=QFont.Weight.DemiBold)
         if hud.sync is not None:
             try:
@@ -9007,8 +9115,8 @@ class FullscreenDash(QWidget):
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(glow))
         p.drawEllipse(c, box.width() * 0.5, box.height() * 0.55)
-        draw_ground(p, box.left() + 4, box.right() - 4, box.bottom(), acc, box.width() * 0.8)
-        draw_pulse_3d(p, box.adjusted(0, 0, 0, -3), acc, self.gpu_yaw, self.gpu_pitch, self.fan_angle, self.phase)
+        draw_ground(p, box.left() + 4, box.right() - 4, box.bottom() + 2, acc, box.width() * 0.8)
+        draw_pulse_3d(p, box, acc, self.gpu_rot, self.fan_angle, self.phase)
 
     def _glow(self, p, cx, cy, rx, ry, color, strength):
         glow = QRadialGradient(QPointF(cx, cy), max(rx, ry))
