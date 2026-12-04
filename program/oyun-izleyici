@@ -5061,6 +5061,37 @@ def physical_ram_gb(total_gb):
                 int(round(t)))
 
 
+def secondary_accent(acc):
+    """CPU / ikinci seri rengi (pano ve HUD ortak): vurgunun karşıt tonu; kırmızı-turuncu bölgeye düşerse
+    (uyarı gibi görünmesin) mora kaydırılır. Beyaz/gri vurguda camgöbeği."""
+    acc = QColor(acc)
+    h, s, v, _a = acc.getHsv()
+    h2 = (h + 180) % 360 if h >= 0 else 190
+    if h2 >= 330 or h2 < 45:
+        h2 = 268
+    sec = QColor.fromHsv(h2, max(120, min(200, s)), max(215, v))
+    if acc.saturation() < 30:
+        sec = QColor(96, 205, 255)
+    return sec
+
+
+TEMP_SCALE = ((35, (80, 165, 255)), (60, (150, 222, 255)), (75, (253, 188, 75)), (85, (240, 80, 64)))
+
+
+def temp_heat_color(celsius):
+    """HUD sıcaklık rengi, diğer değerlerden ayrışan ısı skalası: serin buz mavisi -> 75 °C kehribar -> 85 °C kırmızı."""
+    if celsius is None:
+        return QColor(150, 150, 150)
+    c = float(celsius)
+    if c <= TEMP_SCALE[0][0]:
+        return QColor(*TEMP_SCALE[0][1])
+    for (c0, a), (c1, b) in zip(TEMP_SCALE, TEMP_SCALE[1:]):
+        if c <= c1:
+            f = (c - c0) / (c1 - c0)
+            return QColor(*[int(round(x + (y - x) * f)) for x, y in zip(a, b)])
+    return QColor(*TEMP_SCALE[-1][1])
+
+
 def hot_color(celsius, base):
     """Panodaki büyük sıcaklık: normalde vurgu rengi, 75 °C'de kehribar, 85 °C'de kırmızı (her temada)."""
     if celsius is None:
@@ -6243,12 +6274,12 @@ class HudWindow(QWidget):
         p.drawPolygon(poly)
 
     def _draw_temp_row(self, p, rx, y, rw, celsius, green, track, hs=None):
-        """Sıcaklık satırı: dolum seviyesi gösteren termometre, iri değer (75 / 85 °C'de kehribar / kırmızı,
-        her temada), altında ince 0-100 °C çubuğu; isteğe bağlı sağda Hot Spot."""
-        col = hot_color(celsius, green)
+        """Sıcaklık satırı, diğer değerlerden ayrışsın diye ısı skalası renginde (serin buz mavisi -> 75 °C
+        kehribar -> 85 °C kırmızı): dolum seviyesi gösteren termometre, iri değer, altında 0-100 °C çubuğu."""
+        col = temp_heat_color(celsius)
         self._draw_thermometer_icon(p, rx + 14, y + 18, 13, col, celsius)
-        p.setFont(self._font(18))
-        p.setPen(col if celsius is not None else QColor(150, 150, 150))
+        p.setFont(self._font(19))
+        p.setPen(col)
         p.drawText(QRectF(rx + 36, y, rw - 36, 30), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                    "— °C" if celsius is None else f"{celsius} °C")
         if hs:
@@ -6712,8 +6743,11 @@ class HudWindow(QWidget):
         # =====================================================================
         # ROW 3 LEFT: R7 7800X3D + 8 Core Bars + RAM GB / Bar / RAM %
         # =====================================================================
+        # CPU bölümü panodaki gibi ikinci renkte (vurgunun karşıt tonu)
+        cpu_c = secondary_accent(green)
+        cpu_dim = QColor(max(12, cpu_c.red() // 4), max(16, cpu_c.green() // 4), max(14, cpu_c.blue() // 4), track_alpha)
         # AM5 işlemci ikonu (GPU ikonuyla aynı ölçek ve çizim dili) + CPU adı
-        draw_am5_cpu_icon(p, 10, y_r3 + 6, HUD_ICON_K, green, self._art_phase, t.cpu_temp, text=False,
+        draw_am5_cpu_icon(p, 10, y_r3 + 6, HUD_ICON_K, cpu_c, self._art_phase, t.cpu_temp, text=False,
                           label=cpu_badge(t.cpu_name, getattr(t.cpu, "name_full", ""))[3])
         name_x = 10 + 44 * HUD_ICON_K + 6
         for fsz in (20, 18, 16, 14):
@@ -6723,8 +6757,8 @@ class HudWindow(QWidget):
         p.setPen(white)
         p.drawText(QRectF(name_x, y_r3 + 10, col_split - 8 - name_x, 36), Qt.AlignmentFlag.AlignCenter, t.cpu_name)
 
-        # Neon green line under CPU title
-        p.setPen(QPen(green, 3))
+        # Neon line under CPU title
+        p.setPen(QPen(cpu_c, 3))
         p.drawLine(8, y_r3 + 54, col_split - 8, y_r3 + 54)
 
         # 8 Core vertical bars
@@ -6738,12 +6772,12 @@ class HudWindow(QWidget):
         for i in range(num_bars):
             bx = 14 + i * slot_w + (slot_w - bar_thick) / 2.0
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(green_dim)
+            p.setBrush(cpu_dim)
             p.drawRoundedRect(QRectF(bx, bars_top, bar_thick, bars_h), 2, 2)
 
             c_ld = t.core_loads[i] if i < len(t.core_loads) else t.cpu_load
             bh = max(6.0, bars_h * (max(5, min(100, c_ld)) / 100.0))
-            p.setBrush(tier_color(c_ld, green, warm))
+            p.setBrush(tier_color(c_ld, cpu_c, warm))
             p.drawRoundedRect(QRectF(bx, bars_top + bars_h - bh, bar_thick, bh), 2, 2)
 
         # Sub-divider between CPU core bars and RAM
@@ -6798,23 +6832,24 @@ class HudWindow(QWidget):
         p.setFont(f_stat)
 
         # 1) CPU %
-        self._draw_ring_icon(p, rx + 14, y_r3 + 32, 11, t.cpu_load, green)
-        p.setPen(white)
+        self._draw_ring_icon(p, rx + 14, y_r3 + 32, 11, t.cpu_load, cpu_c)
+        p.setPen(cpu_c)
         p.drawText(QRectF(rx + 34, y_r3 + 16, 54, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "CPU")
+        p.setPen(white)
         p.drawText(QRectF(rx + 84, y_r3 + 16, rw - 80, 32), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, f"{t.cpu_load} %")
 
         # 2) CPU Watt
-        self._draw_bolt_icon(p, rx + 14, y_r3 + 84, 13, green)
-        p.setPen(green)
+        self._draw_bolt_icon(p, rx + 14, y_r3 + 84, 13, cpu_c)
+        p.setPen(cpu_c)
         p.drawText(QRectF(rx + 36, y_r3 + 68, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— W" if t.cpu_watt is None else f"{t.cpu_watt} W")
 
         # 3) CPU Temp (altında 0-100 °C çubuğu)
-        self._draw_temp_row(p, rx, y_r3 + 122, rw, t.cpu_temp, green, green_dim)
+        self._draw_temp_row(p, rx, y_r3 + 122, rw, t.cpu_temp, cpu_c, cpu_dim)
         p.setFont(f_stat)
 
         # 4) CPU GHz
-        self._draw_gauge_icon(p, rx + 14, y_r3 + 196, 12, green)
-        p.setPen(green)
+        self._draw_gauge_icon(p, rx + 14, y_r3 + 196, 12, cpu_c)
+        p.setPen(cpu_c)
         p.drawText(QRectF(rx + 36, y_r3 + 178, rw - 36, 32), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "— GHZ" if t.cpu_ghz is None else f"{t.cpu_ghz:.2f} GHZ")
 
         # Sub-divider between CPU stats and PSU section
@@ -8829,15 +8864,7 @@ class FullscreenDash(QWidget):
         acc = QColor(hud.accent_hex)
         if not acc.isValid():
             acc = QColor(pal["accent"])
-        # CPU / ikinci seri rengi: vurgunun karşıt tonu; kırmızı-turuncu bölgeye düşerse (uyarı gibi
-        # görünmesin) mora kaydırılır. Beyaz/gri vurguda camgöbeği.
-        h, s, v, _a = acc.getHsv()
-        h2 = (h + 180) % 360 if h >= 0 else 190
-        if h2 >= 330 or h2 < 45:
-            h2 = 268
-        sec = QColor.fromHsv(h2, max(120, min(200, s)), max(215, v))
-        if acc.saturation() < 30:
-            sec = QColor(96, 205, 255)
+        sec = secondary_accent(acc)      # CPU / ikinci seri rengi (HUD ile ortak)
         self.c_accent, self.c_sec = acc, sec
         self.c_text = QColor(pal["text"])
         self.c_dim = QColor(pal["text_dim"])
